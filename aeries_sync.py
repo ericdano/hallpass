@@ -11,7 +11,7 @@ What it changes in Hall Pass:
   * staff            - teachers added (role 'teacher') by email; admins are never demoted;
                        view-only accounts that now teach become teachers
   * rooms            - one per distinct MST.RM (named "Room <RM>"); names you change are kept
-  * schools          - names from LOC, if the database has it (LocalAeries doesn't)
+  * schools          - names from LOC (if the table is missing, stored names are kept)
   * bell schedules   - only for a school with none yet: built from its flex periods (FTF),
                        grouped by the weekdays in each period's description (see prefill_schedules)
   * sections         - by school + MST.SE; room overrides set in the admin area are kept
@@ -154,7 +154,7 @@ def fetch_aeries():
                                                          extra=mst_filter()), *sc),
             "section_teachers": _fetch(conn, SECTION_TEACHERS_SQL, *sc),
             "enrollments": _fetch(conn, ENROLLMENTS_SQL, *sc),
-            # LOC isn't in every copy of Aeries (LocalAeries lacks it): then names stay as they are.
+            # If a copy of Aeries has no LOC table, school names stay as they are.
             "schools": (_fetch(conn, SCHOOLS_SQL, *sc)
                         if _fetch(conn, "SELECT OBJECT_ID('LOC') AS t")[0]["t"] else []),
             "periods": _fetch(conn, PERIODS_SQL.format(schools=_schools_sql("m.SC"),

@@ -129,7 +129,7 @@ A USB barcode scanner works on any of them: it types the ID and presses Enter, w
 
 | Aeries | Hall Pass |
 |---|---|
-| `LOC` | school names, if present (LocalAeries has no LOC, so names from the first sync are kept; edit them in SQL if needed) |
+| `LOC` | school names (if a database has no LOC, stored names are kept and new schools show as "School <code>") |
 | `STU` (`DEL=0`, `TG=''`) | students, matched on `STU.ID`, the ID students type or scan |
 | `STF` + `SSE` | teachers (staff role `teacher`), matched on `STF.EM` email |
 | `MST` + `CRS` + `FTF` | classes: room `RM`, course name, period `FTF.STI` (via `MST.FSQ`; flex periods, so `MST.PD` is 0) |
