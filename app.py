@@ -214,7 +214,8 @@ def _close_db(_exc):
 SCHEMA_CHECK = """SELECT CASE WHEN OBJECT_ID('hallpass.v_passes') IS NULL
     OR OBJECT_ID('hallpass.schools') IS NULL
     OR COL_LENGTH('hallpass.calendar', 'school') IS NULL
-    OR COL_LENGTH('hallpass.bell_schedules', 'days') IS NULL THEN 1 ELSE 0 END"""
+    OR COL_LENGTH('hallpass.bell_schedules', 'days') IS NULL
+    OR COL_LENGTH('hallpass.rooms', 'demo_period') IS NULL THEN 1 ELSE 0 END"""
 
 
 def run_sql_script(d, path):
@@ -463,7 +464,7 @@ def clock_now(school=None):
 
 
 SECTION_SQL = ("SELECT s.*, COALESCE(s.room_override_id, s.room_id) AS eff_room, "
-               "COALESCE(s.school, r.school) AS sch FROM hallpass.sections s "
+               "COALESCE(s.school, r.school) AS sch, r.demo_period AS room_demo FROM hallpass.sections s "
                "LEFT JOIN hallpass.rooms r ON r.id=COALESCE(s.room_override_id, s.room_id) "
                "WHERE s.active=1")
 
@@ -480,10 +481,39 @@ def current_sections(room_id=None, teacher=None):
         args.append(teacher)
     out = []
     for sec in db().all(sql, *args):
+        if sec["room_demo"]:   # demo room: its chosen period is always the one meeting
+            if sec["room_demo"] == sec["period_code"]:
+                out.append(sec)
+            continue
         p = clock_now(sec["sch"])["period"]
         if p and p["code"] == sec["period_code"]:
             out.append(sec)
     return out
+
+
+def room_clock(room):
+    """clock_now for a room's school, except a demo room, which is always in its demo period
+    with passes open (no bell schedule, calendar or blackout)."""
+    if not room or not room.get("demo_period"):
+        return clock_now(room["school"] if room else None)
+    code = room["demo_period"]
+    label = db().scalar("SELECT TOP 1 p.label FROM hallpass.periods p JOIN hallpass.bell_schedules b "
+                        "ON b.id=p.schedule_id WHERE p.code=? AND (b.school=? OR b.school IS NULL) "
+                        "ORDER BY CASE WHEN b.school IS NULL THEN 1 ELSE 0 END", code, room["school"])
+    return {"school": room["school"], "school_day": True, "schedule_id": None, "demo": True,
+            "period": {"code": code, "label": f"{label or code} (demo)", "end_min": None,
+                       "start_min": None},
+            "next_period": None, "minute": None, "open": True, "status": ""}
+
+
+def dest_busy(school):
+    """{destination id: active passes} at one school (destination limits are per school)."""
+    return {r["destination_id"]: r["n"] for r in db().all(
+        "SELECT p.destination_id, COUNT(*) AS n FROM hallpass.passes p "
+        "JOIN hallpass.students st ON st.sid=p.sid "
+        "LEFT JOIN hallpass.rooms r ON r.id=p.origin_room_id "
+        "WHERE p.status='active' AND ISNULL(COALESCE(r.school, st.school), '')=? "
+        "GROUP BY p.destination_id", school or "")}
 
 
 def home_school(email):
@@ -571,7 +601,7 @@ def pass_check(stu, room, dest, staff=False):
                          if staff else ". Please wait a few minutes."))
     if staff:
         return problems
-    c = clock_now(room["school"] if room else stu["school"])
+    c = room_clock(room) if room else clock_now(stu["school"])
     if not c["open"]:
         problems.append(c["status"] or "Passes are closed right now.")
     limit = int_setting("max_passes_per_day")
@@ -583,16 +613,15 @@ def pass_check(stu, room, dest, staff=False):
             "SELECT COUNT(*) FROM hallpass.passes WHERE origin_room_id=? "
             "AND status IN ('pending','active')", room["id"]) >= room["max_out"]:
         problems.append("Too many students are out of this room right now. Please wait.")
-    if dest["max_out"] and db().scalar(
-            "SELECT COUNT(*) FROM hallpass.passes WHERE destination_id=? AND status='active'",
-            dest["id"]) >= dest["max_out"]:
+    if dest["max_out"] and dest_busy(room["school"] if room else stu["school"]).get(
+            dest["id"], 0) >= dest["max_out"]:
         problems.append(f"{dest['name']} is full right now. Please wait.")
     return problems
 
 
 def start_pass(stu, room, dest, created_by, staff=False, note=None):
     """Create a pass (pending if it needs approval). Returns the new pass id."""
-    c = clock_now(room["school"] if room else stu["school"])
+    c = room_clock(room) if room else clock_now(stu["school"])
     sections = [s for s in current_sections(room_id=room["id"]) if db().scalar(
         "SELECT COUNT(*) FROM hallpass.enrollments WHERE section_id=? AND sid=?",
         s["id"], stu["sid"])] if room else []
@@ -926,7 +955,7 @@ def device_state():
                        svg=qr_svg(url, scale=10, fluid=True))
     cleanup_passes()
     room = db().one("SELECT * FROM hallpass.rooms WHERE id=?", dev["room_id"])
-    c = clock_now(room["school"])
+    c = room_clock(room)
     secs = current_sections(room_id=room["id"])
     names = roster([s["id"] for s in secs])
     # Use the full last name where two students would show the same short name.
@@ -935,14 +964,13 @@ def device_state():
         k = short_name(s["first_name"], s["last_name"])
         counts[k] = counts.get(k, 0) + 1
     dests = db().all("SELECT * FROM hallpass.destinations WHERE active=1 ORDER BY sort, name")
-    busy = {r["destination_id"]: r["n"] for r in db().all(
-        "SELECT destination_id, COUNT(*) AS n FROM hallpass.passes WHERE status='active' "
-        "GROUP BY destination_id")}
+    busy = dest_busy(room["school"])
     out = open_passes("p.origin_room_id=?", room["id"])
     return jsonify(
         paired=True, room=room["name"],
         period=c["period"]["label"] if c["period"] else None,
-        period_ends=hhmm(c["period"]["end_min"]) if c["period"] else None,
+        period_ends=hhmm(c["period"]["end_min"]) if c["period"] and c["period"]["end_min"] else None,
+        demo=bool(room["demo_period"]),
         course=", ".join(sorted({s["course"] for s in secs if s["course"]})),
         open=c["open"], status=c["status"],
         needs_approval=bool(room["requires_approval"]),
@@ -1324,10 +1352,18 @@ def admin_rooms():
                            school_list=schools())
 
 
-@app.route("/admin/rooms/<int:rid>")
+@app.route("/admin/rooms/<int:rid>", methods=["GET", "POST"])
 @admin_required
 def admin_room(rid):
     room = db().one("SELECT * FROM hallpass.rooms WHERE id=?", rid) or abort(404)
+    if request.method == "POST" and request.form.get("op") == "demo":
+        code = (request.form.get("demo_period") or "").strip()[:10] or None
+        db().run("UPDATE hallpass.rooms SET demo_period=? WHERE id=?", code, rid)
+        audit("room demo " + ("on" if code else "off"), f"{room['name']}" + (f" -> {code}" if code else ""))
+        db().commit()
+        flash(f"{room['name']} is now a demo room: its kiosk always acts as {code}." if code
+              else f"{room['name']} follows the bell schedule again.", "ok")
+        return redirect(url_for("admin_room", rid=rid))
     sections = db().all(
         "SELECT s.*, (SELECT COUNT(*) FROM hallpass.enrollments e WHERE e.section_id=s.id) AS students, "
         "(SELECT STRING_AGG(COALESCE(st.name, st.email), ', ') FROM hallpass.section_teachers t "

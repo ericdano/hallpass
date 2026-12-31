@@ -20,7 +20,7 @@
     {% for r in rooms %}
     {% set f = 'room' ~ r.id %}
     <tr>
-      <td><input form="{{ f }}" name="name" value="{{ r.name }}" maxlength="60" style="width:11rem"> <a class="small" href="{{ url_for('admin_room', rid=r.id) }}">open</a></td>
+      <td><input form="{{ f }}" name="name" value="{{ r.name }}" maxlength="60" style="width:11rem"> <a class="small" href="{{ url_for('admin_room', rid=r.id) }}">open</a>{% if r.demo_period %} <span class="pill warn" title="Kiosk always acts as {{ r.demo_period }}">demo {{ r.demo_period }}</span>{% endif %}</td>
       <td class="muted">{{ r.aeries_rm or '—' }}{% if r.school and school == '' %} <span class="small">· {{ school_name(r.school, true) }}</span>{% endif %}</td>
       <td>{{ r.sections }}</td>
       <td>{% if r.devices %}<span class="pill in">{{ r.devices }}</span>{% else %}<span class="muted">0</span>{% endif %}</td>

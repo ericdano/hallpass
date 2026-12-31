@@ -58,6 +58,10 @@ CREATE TABLE hallpass.rooms (
   created           BIGINT        NOT NULL
 );
 GO
+-- Demo room: its kiosk always acts as this period, open, whatever the bell schedule says.
+IF COL_LENGTH('hallpass.rooms', 'demo_period') IS NULL
+  ALTER TABLE hallpass.rooms ADD demo_period NVARCHAR(10) NULL;
+GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'ux_rooms_aeries')
   CREATE UNIQUE INDEX ux_rooms_aeries ON hallpass.rooms(school, aeries_rm) WHERE aeries_rm IS NOT NULL;
 GO

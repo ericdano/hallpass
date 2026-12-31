@@ -123,6 +123,13 @@ then pair it again.
 A USB barcode scanner works on any of them: it types the ID and presses Enter, which the kiosk picks up on the main screen
 (scan to return, or scan to start a pass without finding your name).
 
+### Demo room (testing a kiosk any time)
+
+On **Setup → Rooms**, open a room and pick a period under **Demo**. That room's kiosk then always acts as that
+period, with passes open: it shows that class's roster and ignores the bell schedule, the calendar and the no-pass
+minutes. The room's teacher sees that class as current on **My room**. Passes made there are real passes for real
+students. Set it back to *off* when you're done.
+
 ## How the Aeries sync works
 
 `aeries_sync.py` reads the local copy of Aeries (`LocalAeries` on sqlserver, read-only) daily at `AERIES_SYNC_TIME` (default 05:00), with **Sync now** on the admin page, or `python app.py sync-aeries`.
@@ -171,6 +178,8 @@ Only this semester's sections are used: `MST.SM` `Y` and `F` from July to Decemb
 | `DEV_LOGIN` | **testing only**: `1` allows signing in as any staff email without Google |
 
 ## Things to know
+
+- Destination limits ("4 in the restroom at once") count each school separately.
 
 - **Kiosks only allow passes during a period**, outside the first/last N minutes (Rules). Teachers can write a pass any time.
 - **Pending requests** expire after 10 minutes. **Passes left open** overnight are closed automatically and marked *auto*.

@@ -110,7 +110,7 @@ function render() {
   }
   $('roomName').textContent = state.room;
   $('periodLine').textContent = state.period
-    ? state.period + (state.course ? ' · ' + state.course : '') + ' · ends ' + state.period_ends
+    ? state.period + (state.course ? ' · ' + state.course : '') + (state.period_ends ? ' · ends ' + state.period_ends : '')
     : '';
   const closed = !state.open ? state.status : (state.room_full ? 'The room limit is reached. Wait for someone to come back.' : '');
   $('banner').textContent = closed; show('banner', !!closed);

@@ -3,7 +3,7 @@
 {% block body %}
 <p><a href="{{ url_for('admin_rooms') }}">← Rooms</a></p>
 <div class="card">
-  <h2>{{ room.name }}</h2>
+  <h2>{{ room.name }}{% if room.demo_period %} <span class="pill warn">demo: always {{ room.demo_period }}</span>{% endif %}</h2>
   <p class="small muted">Aeries room {{ room.aeries_rm or '—' }} · max {{ room.max_out or 'unlimited' }} out at once ·
      {{ 'every pass needs a teacher OK' if room.requires_approval else 'kiosk passes start right away (unless the destination needs an OK)' }}</p>
   <h3>Classes in this room</h3>
@@ -15,6 +15,19 @@
           <a href="{{ url_for('admin_section', sec_id=s.id) }}">open</a></td></tr>
     {% else %}<tr><td class="muted" colspan="5">No classes.</td></tr>{% endfor %}
   </table>
+  <h3>Demo</h3>
+  <form method="post" class="inline">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="demo">
+    <label>For testing, this room's kiosk always acts as
+      <select name="demo_period">
+        <option value="">(off: follow the bell schedule)</option>
+        {% for code in sections|map(attribute='period_code')|unique %}<option value="{{ code }}" {{ 'selected' if room.demo_period == code }}>{{ code }}</option>{% endfor %}
+      </select></label>
+    <button>Save</button>
+  </form>
+  <p class="small muted">A demo room is always in that period with passes open: it ignores the bell schedule,
+     the calendar and the no-pass minutes at the start and end of a period. Passes made here are real passes
+     for real students, so pick a room you're testing in, and turn this off when you're done.</p>
   <h3>Kiosks</h3>
   <ul>{% for d in devices %}<li>Device {{ d.id }} · last seen {{ d.last_seen|dt if d.last_seen else 'never' }}</li>
       {% else %}<li class="muted">None. Open <code>/device</code> on a screen and pair it.</li>{% endfor %}</ul>
