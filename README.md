@@ -19,7 +19,8 @@ counseling, or a corrected room, is added in the admin area.
 ## Where the data lives
 
 Hall Pass has **its own SQL Server database**, `Hallpass` on sqlserver, with every table in the `hallpass` schema.
-It reads the hosted Aeries database (`yourdistrict.aeries.net`) and never writes to it.
+It reads the local copy of the Aeries tables (`LocalAeries` on sqlserver) and never writes to it.
+(Other districts can use PostgreSQL and the Aeries API instead: see [Setting it up for another district](#setting-it-up-for-another-district).)
 
 **Logins and the Google client come from the shared `/path/to/settings.json`**, mounted read-only into
 the container like the district's other apps. Nothing secret lives in this folder. Keys used:
@@ -177,33 +178,99 @@ If Aeries returns no students or sections, nothing changes.
 Only this semester's sections are used: `MST.SM` `Y` and `F` from July to December, `Y` and `S` from January to June
 (`AERIES_MST_FILTER`). Several sections in the same room and period (combined classes) show one combined roster.
 
-### Using the Aeries API instead of SQL
+## Setting it up for another district
 
-For a district without a SQL copy of Aeries, set `AERIES_SOURCE=api`. The same sync then reads the
-Aeries REST API (v5, `aeries_api.py`, GET requests only), and everything else works the same.
+Hall Pass needs two things: **its own database**, where it keeps rooms, passes, rosters and settings, and
+**a way to read Aeries**. Pick one of each. They're independent, but these are the two usual setups:
 
-| Variable | What it does |
+| | A. SQL Server + local Aeries copy | B. PostgreSQL + Aeries API |
+|---|---|---|
+| Hall Pass's database | SQL Server 2017+ (`DB_ENGINE=mssql`, default) | PostgreSQL 13+ in Docker (`DB_ENGINE=postgres`) |
+| Aeries data | SQL copy of Aeries tables, refreshed nightly by your own job (`AERIES_SOURCE=sql`, default) | Aeries REST API with a read-only certificate (`AERIES_SOURCE=api`) |
+| Files | `sql/mssql/1_aeries_local_copy.sql`, `sql/mssql/2_hallpass_database.sql`, `docker-compose.yml` | `docker-compose.postgres.yml`, `.env.postgres.example`, `schema_postgres.sql` |
+
+Either way the Aeries sync runs every night at `AERIES_SYNC_TIME`, and the rest of Hall Pass works the same.
+
+
+### A. SQL Server and a local copy of Aeries
+
+1. **Aeries copy.** Run [`sql/mssql/1_aeries_local_copy.sql`](sql/mssql/1_aeries_local_copy.sql) on your SQL Server.
+   It creates a database (`LocalAeries`; name it what you like) with the tables below, using Aeries' own column types.
+   Then set up a nightly job that copies these tables from Aeries into it (SSIS, a linked server, replication, …).
+   Copy every row. Hall Pass skips deleted rows and inactive students itself. Copying whole tables (all columns) is fine too.
+2. **Hall Pass database and login.** Change the password in [`sql/mssql/2_hallpass_database.sql`](sql/mssql/2_hallpass_database.sql),
+   then run it. It creates the `Hallpass` database and a `hallpass_app` login. That login can create and update Hall Pass's
+   own tables and can **only read** the Aeries copy. The app creates its tables (`schema.sql`, schema `hallpass`) on first start.
+3. **Settings.** In `docker-compose.yml` or `.env`, set `MSSQL_SERVER`, `MSSQL_DATABASE=Hallpass`, `MSSQL_USER` and `MSSQL_PASSWORD`.
+   Set `AERIES_SERVER`, `AERIES_DATABASE` (the copy), `AERIES_USER` and `AERIES_PASSWORD` (the same login), and `AERIES_SCHOOLS`.
+   Then follow [Run it (Docker)](#run-it-docker).
+
+**Aeries tables to copy** (only these columns are read):
+
+| Table | Needed? | Columns Hall Pass reads | Used for |
+|---|---|---|---|
+| `STU` | required | `SC, SN, ID, FN, LN, GR, TG, DEL` | students; `ID` is what they type or scan |
+| `STF` | required | `ID, FN, LN, EM, DEL` | teachers, matched on email `EM` |
+| `SSE` | required | `SC, SE, ID, DEL` | which teachers teach each section |
+| `MST` | required | `SC, SE, PD, RM, CN, FSQ, SM, DEL` | sections: room, period, term |
+| `SEC` | required | `SC, SN, SE, DEL` | rosters |
+| `CRS` | required | `CN, CO, DEL` | course titles |
+| `FTF` | required | `SQ, SC, STI, DE, ST, ET, YR, DEL` | period codes, names and normal times |
+| `LOC` | optional | `CD, NM, DEL` | school names (otherwise "School &lt;code&gt;") |
+| `DAY` | optional\* | `SC, DT, HO, BS, DEL` | school days and holidays, and each day's bell schedule |
+| `BSD` | optional\* | `SC, KY, TI, DEL` | bell schedule names |
+| `FTT` | optional\* | `SQ, KY, FSQ, ST, ET, DEL` | period times on each bell schedule |
+
+\* `DAY`, `BSD` and `FTT` go together. With all three, bell schedules and the school calendar come from Aeries.
+Without them, Hall Pass makes first bell schedules from the `FTF` times, and admins set up the calendar by hand.
+
+### B. PostgreSQL and the Aeries API
+
+For a district without a SQL copy of Aeries. [`docker-compose.postgres.yml`](docker-compose.postgres.yml) runs two containers:
+`postgres` (PostgreSQL 17, data in the `hallpass-pgdata` volume, not reachable from outside) and `hallpass`.
+
+1. **Aeries API certificate.** In Aeries, go to **Security → API Security** and add a certificate for Hall Pass with
+   **read access only** to the areas below.
+2. **Settings.** `cp .env.postgres.example .env` and fill it in. Use a long random database password, your Aeries
+   address (e.g. `https://yourdistrict.aeries.net/admin`), the certificate, the school codes, and a Google OAuth client
+   (redirect URI `https://<your host>/auth/callback`). Keep `.env` private; it's in `.gitignore`.
+3. **Start it.**
+   ```bash
+   docker compose -f docker-compose.postgres.yml up -d --build
+   docker compose -f docker-compose.postgres.yml exec hallpass python app.py sync-aeries   # first import
+   ```
+   On first start PostgreSQL creates the tables from [`schema_postgres.sql`](schema_postgres.sql), and the app checks
+   them on every start. After that the sync runs nightly. Put it behind your reverse proxy, as in [Run it (Docker)](#run-it-docker).
+   Backup: `docker compose -f docker-compose.postgres.yml exec postgres pg_dump -U hallpass hallpass > hallpass.sql`.
+
+**Read access the API certificate needs** (Hall Pass only sends GET requests):
+
+| Aeries data | API (v5) | Used for |
+|---|---|---|
+| Schools | `/schools` | school names |
+| Students | `/schools/{sc}/students` (pages of 1,000) | active students (blank `InactiveStatusCode`), matched on `StudentID` |
+| Staff | `/staff` | teachers' names and `EmailAddress` (the Google sign-in) |
+| Sections (master schedule), with section staff | `/schools/{sc}/sections` | classes: `Room`, `Period`, `Semester`; teachers from `SectionStaffMembers` (active, `EndDate` not past) |
+| Student classes | `/schools/{sc}/classes` | rosters: classes active today (`DateStarted` / `DateEnded`) |
+| Courses | `/courses` | course titles |
+| School calendar | `/schools/{sc}/calendar` | school days and holidays |
+| Bell schedules | `/schools/{sc}/BellSchedule` | period times, by date |
+
+Only this semester's sections are used (`Semester` `Y`+`F` from July, `Y`+`S` from January). Busy servers (HTTP 429/5xx)
+are retried. A refused certificate (401/403) stops the sync and changes nothing.
+
+The API's bell schedule has times per date but no schedule names. Days with the same periods and times become one
+Hall Pass schedule, named after its weekdays: "Regular" (every weekday), "Mon/Fri", "Wed". One-off days are named by
+date: "Special: Dec 16". Like calendar schedules from SQL, they're read-only in Hall Pass.
+
+**What the PostgreSQL database holds** (schema `hallpass`; the same tables as on SQL Server):
+
+| Filled by the nightly Aeries sync | Kept by Hall Pass |
 |---|---|
-| `AERIES_SOURCE` | `sql` (default) or `api` |
-| `AERIES_API_URL` | the district's Aeries address, e.g. `https://district.aeries.net/admin` |
-| `AERIES_API_CERT` | the 32-character API certificate (Aeries: Security → API Security); keep it in `.env`, not in git |
+| `schools`, `students`, `staff` (teachers), `sections`, `section_teachers`, `enrollments`, `rooms` (one per Aeries room), `bell_schedules` + `periods` + `aeries_days` (calendar) | `passes`, `devices` (paired kiosks), `destinations`, `no_meet`, `calendar` (manual days), `settings`, `audit`, plus anything admins add or rename |
 
-In Aeries, give the certificate **read** access to students, staff, teachers, sections (master schedule),
-student classes, courses, schools, calendar and bell schedules. It reads:
-
-| API | Hall Pass |
-|---|---|
-| `/schools` | school names |
-| `/schools/{sc}/students` (in pages of 1,000) | active students (blank `InactiveStatusCode`), matched on `StudentID` |
-| `/staff`, `SectionStaffMembers` | teachers: staff on a current section, matched on `EmailAddress` (active, `EndDate` not past) |
-| `/schools/{sc}/sections` + `/courses` | classes: `Room`, `Period`, course title; this semester's `Semester` (`Y`+`F` or `Y`+`S`) |
-| `/schools/{sc}/classes` | rosters: classes active today (`DateStarted` / `DateEnded`) |
-| `/schools/{sc}/calendar` + `/BellSchedule` | school days, holidays and bell schedules |
-
-The API's bell schedule has times per date but no schedule names. Days that have the same periods and times
-become one Hall Pass schedule, named after its weekdays: "Regular" (every weekday), "Mon/Fri", "Wed".
-One-off days are named by date: "Special: Dec 16". Like SQL calendar schedules, they're read-only here.
-Busy servers (HTTP 429/5xx) are retried. A refused certificate (401/403) stops the sync and changes nothing.
+It stores no Aeries copy. The sync reads the API and writes straight into these tables, keeping what admins changed.
+Reports work the same; for your own queries use `SELECT … FROM hallpass.v_passes`.
 
 ## Settings (environment variables)
 
@@ -214,6 +281,11 @@ Busy servers (HTTP 429/5xx) are retried. A refused certificate (401/403) stops t
 | `MSSQL_USER` / `MSSQL_PASSWORD` | its SQL login (from settings.json) |
 | `MSSQL_ENCRYPT` / `MSSQL_TRUST_SERVER_CERTIFICATE` | connection encryption (defaults `yes` / `yes`) |
 | `AUTO_CREATE_SCHEMA` | `0` stops the app from creating its tables |
+| `DB_ENGINE` | Hall Pass's database: `mssql` (default) or `postgres` |
+| `POSTGRES_HOST` / `POSTGRES_PORT` / `POSTGRES_DB` | PostgreSQL server, port and database (defaults `postgres` / `5432` / `hallpass`) |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_SSLMODE` | its login (default user `hallpass`) and SSL mode (default `prefer`) |
+| `AERIES_SOURCE` | where Aeries data comes from: `sql` (default, the tables) or `api` |
+| `AERIES_API_URL` / `AERIES_API_CERT` | Aeries address and read-only API certificate (for `api`) |
 | `AERIES_SERVER` / `AERIES_DATABASE` | where the Aeries tables are read: sqlserver (`LocalAERIES_DBServer`) / `LocalAeries` |
 | `AERIES_USER` / `AERIES_PASSWORD` | login for that database (`LocalAERIES_Username` / `LocalAERIES_Password`) |
 | `AERIES_SCHOOLS` | school code(s) to import, comma-separated |

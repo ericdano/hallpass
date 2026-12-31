@@ -1,0 +1,78 @@
+# Hall Pass with its own PostgreSQL database, Aeries data from the Aeries API.
+# No SQL Server needed: for districts without a SQL copy of Aeries. See README, "Running with
+# PostgreSQL and the Aeries API".
+#
+#   cp .env.postgres.example .env     # fill it in (keep it private)
+#   docker compose -f docker-compose.postgres.yml up -d --build
+#
+# The database starts empty. On first start PostgreSQL creates the tables from
+# schema_postgres.sql, and the app checks them on every start. The Aeries sync then fills
+# students, staff, sections, rosters, rooms, schools and bell schedules every night at
+# AERIES_SYNC_TIME (or now: Admin > Aeries sync > Sync now, or
+#   docker compose -f docker-compose.postgres.yml exec hallpass python app.py sync-aeries).
+#
+# Backup:  docker compose -f docker-compose.postgres.yml exec postgres pg_dump -U hallpass hallpass > hallpass.sql
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: hallpass-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: hallpass
+      POSTGRES_USER: hallpass
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      TZ: ${TZ:-America/Los_Angeles}
+    volumes:
+      - hallpass-pgdata:/var/lib/postgresql/data
+      # Runs once, when the data volume is new: creates the hallpass schema and tables.
+      - ./schema_postgres.sql:/docker-entrypoint-initdb.d/10-hallpass.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hallpass -d hallpass"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - backend                      # not published: only Hall Pass can reach it
+
+  hallpass:
+    build: .
+    container_name: hallpass
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${HALLPASS_PORT:-5000}:5000"   # or remove and put it behind your reverse proxy
+    networks:
+      - backend
+    environment:
+      # --- Hall Pass database: the postgres service above ---
+      DB_ENGINE: postgres
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: hallpass
+      POSTGRES_USER: hallpass
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_SSLMODE: disable          # private Docker network
+      # --- Aeries API (read-only certificate) ---
+      AERIES_SOURCE: api
+      AERIES_API_URL: ${AERIES_API_URL:?set AERIES_API_URL in .env}
+      AERIES_API_CERT: ${AERIES_API_CERT:?set AERIES_API_CERT in .env}
+      AERIES_SCHOOLS: ${AERIES_SCHOOLS:?set AERIES_SCHOOLS in .env}
+      AERIES_SYNC_TIME: ${AERIES_SYNC_TIME-05:00}   # empty in .env = only by hand
+      # --- Staff sign-in with Google ---
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?set GOOGLE_CLIENT_ID in .env}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?set GOOGLE_CLIENT_SECRET in .env}
+      STAFF_DOMAIN: ${STAFF_DOMAIN:?set STAFF_DOMAIN in .env}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:?set ADMIN_EMAILS in .env}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      # --- App ---
+      TZ: ${TZ:-America/Los_Angeles}
+      ORG_NAME: ${ORG_NAME:-Hall Pass}
+
+volumes:
+  hallpass-pgdata:
+
+networks:
+  backend:

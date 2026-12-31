@@ -4,7 +4,7 @@ the current period's roster. A student taps their name, picks where they're
 going, and confirms with their student ID. Teachers approve, create and end
 passes from their own phone or laptop; admins see who's out school-wide.
 
-Data is stored in Microsoft SQL Server (the "hallpass" schema of its own
+Data is stored in Microsoft SQL Server or PostgreSQL (DB_ENGINE; the "hallpass" schema of its own
 database). Rooms, sections and rosters come from Aeries (see aeries_sync.py)
 and/or are entered by hand in the admin area.
 
@@ -15,6 +15,7 @@ Run:  python app.py                (staff sign in with Google)
       python app.py add-admin EMAIL / remove-admin EMAIL / list-admins
 """
 import csv
+import functools
 import hashlib
 import hmac
 import io
@@ -90,6 +91,15 @@ MSSQL_DRIVER = os.environ.get("MSSQL_DRIVER", "ODBC Driver 18 for SQL Server")
 MSSQL_ENCRYPT = os.environ.get("MSSQL_ENCRYPT", "yes")
 MSSQL_TRUST_CERT = os.environ.get("MSSQL_TRUST_SERVER_CERTIFICATE", "yes")
 AUTO_CREATE_SCHEMA = os.environ.get("AUTO_CREATE_SCHEMA", "1") not in ("0", "no", "false")
+# Hall Pass's own database: "mssql" (SQL Server, default) or "postgres" (PostgreSQL 13+).
+DB_ENGINE = "postgres" if os.environ.get("DB_ENGINE", "mssql").strip().lower() in (
+    "postgres", "postgresql", "pg") else "mssql"
+POSTGRES_HOST = os.environ.get("POSTGRES_HOST", "postgres")
+POSTGRES_PORT = int(os.environ.get("POSTGRES_PORT", "5432"))
+POSTGRES_DB = os.environ.get("POSTGRES_DB", "hallpass")
+POSTGRES_USER = os.environ.get("POSTGRES_USER", "hallpass")
+POSTGRES_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "")
+POSTGRES_SSLMODE = os.environ.get("POSTGRES_SSLMODE", "prefer")
 
 COOKIE_YEARS = 5
 PAIR_CODE_MINUTES = 60          # a pairing code on screen is replaced after this
@@ -149,8 +159,36 @@ if os.environ.get("TRUST_PROXY"):
 
 
 # --------------------------------------------------------------------------
-# Database (SQL Server via pyodbc)
+# Database: SQL Server via pyodbc, or PostgreSQL via psycopg (DB_ENGINE)
 # --------------------------------------------------------------------------
+# Queries are written for SQL Server with ? parameters. For PostgreSQL, pg_sql() rewrites the few
+# differences: SELECT TOP n -> LIMIT n, OUTPUT INSERTED.x -> RETURNING x, LIKE -> ILIKE (SQL
+# Server compares text case-insensitively), and ? -> %s.
+_TOP_RE = re.compile(r"^(\s*SELECT)\s+TOP\s+\(?(\d+)\)?\s", re.I)
+_OUTPUT_RE = re.compile(r"\s+OUTPUT\s+INSERTED\.(\w+)", re.I)
+
+
+@functools.lru_cache(maxsize=2048)
+def pg_sql(sql, with_params=True):
+    limit = returning = ""
+    m = _TOP_RE.match(sql)
+    if m:
+        sql, limit = m.group(1) + " " + sql[m.end():], f" LIMIT {m.group(2)}"
+    m = _OUTPUT_RE.search(sql)
+    if m:
+        sql, returning = sql[:m.start()] + sql[m.end():], f" RETURNING {m.group(1)}"
+    sql = re.sub(r"\bLIKE\b", "ILIKE", sql).rstrip().rstrip(";") + limit + returning
+    return sql.replace("%", "%%").replace("?", "%s") if with_params else sql
+
+
+if DB_ENGINE == "postgres":
+    import psycopg
+    from psycopg.types.numeric import FloatLoader
+    DB_ERRORS = (psycopg.Error,)
+else:
+    DB_ERRORS = (pyodbc.Error,)
+
+
 def _odbc_value(v):
     # Brace-quote values so passwords with ; or = work. A } inside is doubled.
     return "{" + v.replace("}", "}}") + "}"
@@ -171,19 +209,49 @@ class DB:
     """Small wrapper: rows come back as dicts; nothing is saved until commit()."""
 
     def __init__(self):
-        self.conn = pyodbc.connect(connection_string(), timeout=10, autocommit=False)
+        self.pg = DB_ENGINE == "postgres"
+        if self.pg:
+            self.conn = psycopg.connect(
+                host=POSTGRES_HOST, port=POSTGRES_PORT, dbname=POSTGRES_DB, user=POSTGRES_USER,
+                password=POSTGRES_PASSWORD, sslmode=POSTGRES_SSLMODE, connect_timeout=10,
+                application_name="HallPass", autocommit=False, cursor_factory=psycopg.ClientCursor)
+            self.conn.adapters.register_loader("numeric", FloatLoader)   # floats, as with SQL Server
+        else:
+            self.conn = pyodbc.connect(connection_string(), timeout=10, autocommit=False)
 
     def run(self, sql, *args):
         cur = self.conn.cursor()
-        cur.execute(sql, args)
+        if self.pg:
+            args = tuple(int(a) if isinstance(a, bool) else a for a in args)   # flags are INT columns
+            if args:
+                cur.execute(pg_sql(sql), args)
+            else:
+                cur.execute(pg_sql(sql, False))
+        else:
+            cur.execute(sql, args)
         return cur
 
     def many(self, sql, rows):
         if not rows:
             return
         cur = self.conn.cursor()
+        if self.pg:
+            cur.executemany(pg_sql(sql), [tuple(int(a) if isinstance(a, bool) else a for a in r) for r in rows])
+            return
         cur.fast_executemany = True
         cur.executemany(sql, rows)
+
+    def script(self, path):
+        """Run a .sql file: PostgreSQL in one go, SQL Server batch by batch (split on GO)."""
+        with open(path) as f:
+            text = f.read()
+        if self.pg:
+            self.conn.cursor().execute(text)
+        else:
+            for batch in re.split(r"^\s*GO\s*$", text, flags=re.M | re.I):
+                if batch.strip():
+                    self.conn.cursor().execute(batch)
+        self.commit()
 
     def all(self, sql, *args):
         cur = self.run(sql, *args)
@@ -234,21 +302,20 @@ SCHEMA_CHECK = """SELECT CASE WHEN OBJECT_ID('hallpass.v_passes') IS NULL
     OR OBJECT_ID('hallpass.aeries_days') IS NULL THEN 1 ELSE 0 END"""
 
 
+# PostgreSQL: schema_postgres.sql is idempotent (IF NOT EXISTS) and runs on every start.
+SCHEMA_FILE = "schema_postgres.sql" if DB_ENGINE == "postgres" else "schema.sql"
+
+
 def run_sql_script(d, path):
-    with open(path) as f:
-        script = f.read()
-    for batch in re.split(r"^\s*GO\s*$", script, flags=re.M | re.I):
-        if batch.strip():
-            d.run(batch)
-    d.commit()
+    d.script(path)
 
 
 def init_db():
     """Create the hallpass tables if needed, seed admins, load the signing secret."""
     d = DB()
     try:
-        if AUTO_CREATE_SCHEMA and d.scalar(SCHEMA_CHECK) == 1:
-            run_sql_script(d, os.path.join(BASE_DIR, "schema.sql"))
+        if AUTO_CREATE_SCHEMA and (DB_ENGINE == "postgres" or d.scalar(SCHEMA_CHECK) == 1):
+            run_sql_script(d, os.path.join(BASE_DIR, SCHEMA_FILE))
             print("Created/updated hall pass tables in schema 'hallpass'.", flush=True)
         if ADMIN_EMAILS and not d.scalar("SELECT COUNT(*) FROM hallpass.staff WHERE role='admin'"):
             for email in ADMIN_EMAILS:
@@ -543,7 +610,7 @@ def dest_busy(school):
         "SELECT p.destination_id, COUNT(*) AS n FROM hallpass.passes p "
         "JOIN hallpass.students st ON st.sid=p.sid "
         "LEFT JOIN hallpass.rooms r ON r.id=p.origin_room_id "
-        "WHERE p.status='active' AND ISNULL(COALESCE(r.school, st.school), '')=? "
+        "WHERE p.status='active' AND COALESCE(r.school, st.school, '')=? "
         "GROUP BY p.destination_id", school or "")}
 
 
@@ -1776,7 +1843,7 @@ def admin_students():
         like = f"%{q}%"
         students = db().all(
             "SELECT TOP 100 * FROM hallpass.students WHERE stu_id=? OR last_name LIKE ? OR first_name LIKE ? "
-            "OR (first_name + ' ' + last_name) LIKE ? ORDER BY active DESC, last_name, first_name",
+            "OR CONCAT(first_name, ' ', last_name) LIKE ? ORDER BY active DESC, last_name, first_name",
             q, like, like, like)
     total = db().scalar("SELECT COUNT(*) FROM hallpass.students WHERE active=1")
     return render_template("admin_students.html", students=students, q=q, total=total)
@@ -2173,9 +2240,11 @@ def _init_with_retry(attempts):
         try:
             init_db()
             return
-        except pyodbc.Error as e:
+        except DB_ERRORS as e:
             if i == attempts - 1:
-                sys.exit(f"Can't connect to SQL Server {MSSQL_SERVER} / {MSSQL_DATABASE}: {e}")
+                where = (f"PostgreSQL {POSTGRES_HOST}:{POSTGRES_PORT} / {POSTGRES_DB}" if DB_ENGINE == "postgres"
+                         else f"SQL Server {MSSQL_SERVER} / {MSSQL_DATABASE}")
+                sys.exit(f"Can't connect to {where}: {e}")
             print(f"Waiting for the database ({e.args[0] if e.args else e})…", flush=True)
             time.sleep(5)
 
