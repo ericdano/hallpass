@@ -270,6 +270,10 @@ CREATE TABLE hallpass.passes (
   note           NVARCHAR(300) NULL
 );
 GO
+-- When the Google Chat "overdue" alert went out for this pass (NULL = not yet).
+IF COL_LENGTH('hallpass.passes', 'overdue_alerted') IS NULL
+  ALTER TABLE hallpass.passes ADD overdue_alerted BIGINT NULL;
+GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'ix_passes_open')
   CREATE INDEX ix_passes_open ON hallpass.passes(status) WHERE status IN ('pending', 'active');
 GO

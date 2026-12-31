@@ -5,6 +5,15 @@ something (a new required setting, a manual database step), MINOR for new featur
 Hall Pass updates its own database tables on start, so upgrading is normally: pull the new image
 and restart.
 
+## [1.1.0] - 2026-12-31
+
+- Google Chat notifications for each school (**Setup → Notifications**). Each school's space gets a
+  message for every pass, threaded by period, plus a separate alert when a pass runs over its time
+  limit, with a reply when the student is back. Messages use first name and last initial, and end
+  with a link to that school's Who's out page.
+- New `pass_overdue` and `chat_failed` events for the log server.
+- Database: a new column, `passes.overdue_alerted`, is added automatically on start.
+
 ## [1.0.0] - 2026-12-30
 
 First release.

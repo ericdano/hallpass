@@ -294,6 +294,24 @@ date: "Special: Dec 16". Like calendar schedules from SQL, they're read-only in 
 It stores no Aeries copy. The sync reads the API and writes straight into these tables, keeping what admins changed.
 Reports work the same; for your own queries use `SELECT … FROM hallpass.v_passes`.
 
+## Google Chat notifications
+
+Each school can post into its own Google Chat space. To set it up, an admin goes to **Setup → Notifications**:
+
+1. In Google Chat, open the school's space (for example "Lincoln High Hall Passes"). Go to **Apps & integrations → Webhooks → Add webhook**, give it a name such as "Hall Pass", and copy the URL.
+2. In Hall Pass, paste the URL into that school's box. Choose what to send, click **Save**, then **Send a test message**.
+
+| Message | When |
+|---|---|
+| Every pass | A student leaves, either from a kiosk or on a pass a teacher wrote. A pass that needs a teacher's OK is posted once it's approved. Each period gets one thread ("Period 3 · Thu Dec 31"), so the space shows one line per period. |
+| Overdue alert | A pass runs past its time limit. The alert is its own message, not in a thread, and Hall Pass replies to it when the student is back. |
+
+Messages show the student's first name and last initial, the destination, the room and teacher, and the time. Each one ends with a link to that school's **Who's out** page (`/out?school=1`), which needs a staff sign-in. Set `PUBLIC_URL` so the link has the right address.
+
+Each school's webhook URL is stored in Hall Pass's database. It never appears in pages or logs: they show only the space ID. Anyone who has a webhook URL can post into that space, so treat it like a password. If it leaks, delete the webhook in Chat and paste in a new one.
+
+Google accepts about one message per second per space. Hall Pass sends from a background queue, spaces its messages out, and retries busy answers. A message that still fails is logged as `chat_failed`. Hall Pass only ever connects to `chat.googleapis.com`.
+
 ## Logging to a log server (Graylog, syslog)
 
 Hall Pass can send every event to a log server. This is optional: with no `LOG_SERVER`, events only go to the
@@ -307,12 +325,14 @@ kiosks and pages don't slow down: Hall Pass prints one warning a minute and trie
 | `pass_approved`, `pass_denied` | a teacher answers a request |
 | `pass_returned`, `pass_cancelled` | the student is back (kiosk or staff), or a pending request is withdrawn |
 | `pass_refused` | a kiosk said no, with the `reason` (room full, blackout, no-meet, daily limit, …) |
+| `pass_overdue` | a pass ran past its time limit (once per pass) |
 | `pass_expired`, `pass_auto_closed` | no teacher answered in time; a pass was never closed and was ended overnight |
 | `student_id_rejected`, `kiosk_id_locked` | a wrong ID was typed or scanned (`typed_id`, the tapped student); a kiosk paused after 5 |
 | `kiosk_new`, `device_paired`, `device_unpaired`, `device_removed` | kiosk screens |
 | `signed_in`, `sign_in_refused`, `signed_out`, `view_only_staff_added`, `sign_in_ou_check_failed` | staff sign-in (`ip`, org unit) |
 | `room_changed`, `rules_changed`, `staff_added`, `calendar_changed`, `passes_exported`, `passes_pdf`, … | every admin change and report download (the same list as **Log** in the admin menu) |
 | `aeries_sync` | each sync, with its result (`ERROR` if it failed) |
+| `chat_failed` | a Google Chat notification couldn't be delivered (`space`, `error`) |
 | `server_error` | an unexpected error on a page (path and error) |
 
 Pass events carry `pass_id`, `student_id`, `student` and `grade` (leave names out with `LOG_STUDENT_NAMES=0`),

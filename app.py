@@ -32,6 +32,7 @@ from functools import wraps
 import pyodbc
 import segno
 
+import chat
 import eventlog
 from flask import (Flask, Response, abort, flash, g, got_request_exception, has_request_context, jsonify,
                    redirect, render_template, request, session, url_for)
@@ -307,6 +308,7 @@ SCHEMA_CHECK = """SELECT CASE WHEN OBJECT_ID('hallpass.v_passes') IS NULL
     OR COL_LENGTH('hallpass.calendar', 'school') IS NULL
     OR COL_LENGTH('hallpass.bell_schedules', 'days') IS NULL
     OR COL_LENGTH('hallpass.rooms', 'demo_period') IS NULL
+    OR COL_LENGTH('hallpass.passes', 'overdue_alerted') IS NULL
     OR OBJECT_ID('hallpass.aeries_days') IS NULL THEN 1 ELSE 0 END"""
 
 
@@ -720,6 +722,7 @@ def cleanup_passes():
     for pid in stale:
         eventlog.event("pass_auto_closed", "pass closed automatically (never marked as back)",
                        logging.WARNING, actor="auto", **pass_log_fields(pid))
+        chat_pass_closed(pid)
 
 
 OPEN_PASS_SQL = """
@@ -803,6 +806,8 @@ def start_pass(stu, room, dest, created_by, staff=False, note=None, override=Fal
               + (" by staff" if staff else " at kiosk"),
               actor=created_by, source="staff" if staff else "kiosk", override=int(override) if override else None,
               max_minutes=dest["max_minutes"], note=note or None, **pass_log_fields(pid))
+    if not needs_ok:
+        chat_pass_started(pid)
     return pid
 
 
@@ -815,6 +820,179 @@ def end_pass(p, by, status="ended", note=None):
         log_event({"ended": "pass_returned"}.get(status, "pass_" + status),
                   words.get(status, "pass " + status) + (" (kiosk)" if by.startswith("kiosk:") else ""),
                   actor=by, ended_by=by, **pass_log_fields(p["id"]))
+        chat_pass_closed(p["id"])
+
+
+# --------------------------------------------------------------------------
+# Google Chat notifications (chat.py): per school, a threaded message for every pass that
+# starts (one thread per period) and an alert when a pass runs over its time limit.
+# --------------------------------------------------------------------------
+_chat_base = [""]
+_chat_threads = set()        # thread keys this process has already started (header sent)
+_chat_lock = threading.Lock()
+
+CHAT_PASS_SQL = (
+    "SELECT p.*, st.first_name, st.last_name, d.name AS dest, r.name AS room, "
+    "COALESCE(r.school, st.school) AS school FROM hallpass.passes p "
+    "JOIN hallpass.students st ON st.sid=p.sid "
+    "JOIN hallpass.destinations d ON d.id=p.destination_id "
+    "LEFT JOIN hallpass.rooms r ON r.id=p.origin_room_id WHERE p.id=?")
+
+
+def chat_base():
+    """The address for links in Chat: PUBLIC_URL, else the last address staff used."""
+    if PUBLIC_URL:
+        return PUBLIC_URL
+    if has_request_context():
+        _chat_base[0] = request.host_url.rstrip("/")
+    return _chat_base[0]
+
+
+def chat_config(school):
+    """{'url', 'passes', 'overdue'} for a school, or None if it has no Chat webhook."""
+    if not school:
+        return None
+    keys = {f"chat_webhook:{school}": "url", f"chat_passes:{school}": "passes",
+            f"chat_overdue:{school}": "overdue"}
+    vals = {keys[r["name"]]: r["value"] for r in db().all(
+        "SELECT name, value FROM hallpass.settings WHERE name IN (?,?,?)", *keys)}
+    if not vals.get("url"):
+        return None
+    return {"url": vals["url"], "passes": vals.get("passes") != "0", "overdue": vals.get("overdue") != "0"}
+
+
+def _chat_link(school):
+    base = chat_base()
+    return f"\n<{base}/out?school={school}|Who's out at {school_name(school, short=True)} →>" if base else ""
+
+
+def _period_label(school, code):
+    if not code:
+        return "Outside class periods"
+    label = db().scalar("SELECT TOP 1 p.label FROM hallpass.periods p JOIN hallpass.bell_schedules b "
+                        "ON b.id=p.schedule_id WHERE p.code=? AND (b.school=? OR b.school IS NULL) "
+                        "ORDER BY CASE WHEN b.school IS NULL THEN 1 ELSE 0 END", code, school)
+    return label or code
+
+
+def _staff_name(email):
+    return db().scalar("SELECT COALESCE(name, email) FROM hallpass.staff WHERE email=?", email) or email
+
+
+def _chat_from(p):
+    """'Room 104 – Smith', plus who wrote it if a staff member did."""
+    if p["origin_room_id"]:
+        teacher = room_teacher(p["origin_room_id"], [p["section_id"]] if p["section_id"] else [])
+        where = f"{p['room']} – {teacher}" if teacher else p["room"]
+    else:
+        where = "No room"
+    if not p["created_by"].startswith("kiosk:"):
+        where += f" · written by {_staff_name(p['created_by'])}"
+    return where
+
+
+def _chat_safe(fn):
+    """A notification problem must never break a pass."""
+    @wraps(fn)
+    def run(*a, **kw):
+        try:
+            fn(*a, **kw)
+        except Exception as e:   # noqa: BLE001
+            print(f"Chat notification error ({fn.__name__}): {type(e).__name__}: {e}", flush=True)
+    return run
+
+
+@_chat_safe
+def chat_pass_started(pid):
+    """Post 'student signed out' into the period's thread in the school's Chat space."""
+    p = db().one(CHAT_PASS_SQL, pid)
+    cfg = chat_config(p and p["school"])
+    if not cfg or not cfg["passes"] or p["status"] != "active":
+        return
+    started = datetime.fromtimestamp(p["started_at"])
+    key = f"hallpass-{p['school']}-{started:%Y%m%d}-{p['period_code'] or 'none'}"
+    label = _period_label(p["school"], p["period_code"])
+    link = _chat_link(p["school"])
+    with _chat_lock:
+        first = key not in _chat_threads
+        if len(_chat_threads) > 1000:
+            _chat_threads.clear()
+        _chat_threads.add(key)
+    if first and not db().scalar(   # after a restart: did an earlier pass already start this thread?
+            "SELECT COUNT(*) FROM hallpass.passes p JOIN hallpass.students st ON st.sid=p.sid "
+            "LEFT JOIN hallpass.rooms r ON r.id=p.origin_room_id "
+            "WHERE COALESCE(r.school, st.school)=? AND COALESCE(p.period_code, '')=? AND p.started_at>=? "
+            "AND (p.started_at<? OR (p.started_at=? AND p.id<?))",
+            p["school"], p["period_code"] or "", day_start(started.date()), p["started_at"],
+            p["started_at"], pid):
+        chat.send(cfg["url"], f"*{label} · {started:%a %b %-d}* · {school_name(p['school'], short=True)} "
+                              f"hall passes{link}", key, event="chat_thread", school=p["school"])
+    chat.send(cfg["url"],
+              f"🚶 *{short_name(p['first_name'], p['last_name'])}* → {p['dest']} · {fmt_time(p['started_at'])}\n"
+              f"{_chat_from(p)} · {p['max_minutes']} min limit{link}",
+              key, event="pass_started", pass_id=pid, school=p["school"])
+
+
+@_chat_safe
+def chat_pass_overdue(pid):
+    p = db().one(CHAT_PASS_SQL, pid)
+    if not p:
+        return
+    mins = (now() - p["started_at"]) // 60
+    eventlog.event("pass_overdue", f"pass over its time limit ({mins} of {p['max_minutes']} min)",
+                   logging.WARNING, actor="auto", minutes_out=mins, max_minutes=p["max_minutes"],
+                   **pass_log_fields(pid))
+    cfg = chat_config(p["school"])
+    if not cfg or not cfg["overdue"]:
+        return
+    chat.send(cfg["url"],
+              f"⚠️ *{short_name(p['first_name'], p['last_name'])}* is overdue: out {mins} min "
+              f"(limit {p['max_minutes']}) · {p['dest']}\n{_chat_from(p)} · "
+              f"{_period_label(p['school'], p['period_code'])} · left {fmt_time(p['started_at'])}"
+              f"{_chat_link(p['school'])}",
+              f"hallpass-overdue-{pid}", event="pass_overdue", pass_id=pid, school=p["school"])
+
+
+@_chat_safe
+def chat_pass_closed(pid):
+    """Reply in an overdue alert's thread when that student is back."""
+    p = db().one(CHAT_PASS_SQL, pid)
+    if not p or not p["overdue_alerted"]:
+        return
+    cfg = chat_config(p["school"])
+    if not cfg or not cfg["overdue"]:
+        return
+    name = short_name(p["first_name"], p["last_name"])
+    mins = fmt_mins((p["ended_at"] or now()) - p["started_at"])
+    by = p["ended_by"] or ""
+    if by == "auto":
+        text = f"Pass for *{name}* closed automatically (never marked as back)."
+    elif by.startswith("kiosk:"):
+        text = f"✅ *{name}* is back after {mins} (checked in at the kiosk)."
+    else:
+        text = f"✅ *{name}* marked back after {mins} by {_staff_name(by)}."
+    chat.send(cfg["url"], text, f"hallpass-overdue-{pid}", event="pass_back", pass_id=pid, school=p["school"])
+
+
+def check_overdue():
+    """Alert (once) for active passes that have run past their limit today."""
+    t = now()
+    for r in db().all("SELECT id FROM hallpass.passes WHERE status='active' AND overdue_alerted IS NULL "
+                      "AND started_at>=? AND started_at + max_minutes*60 < ?", day_start(), t):
+        if db().run("UPDATE hallpass.passes SET overdue_alerted=? WHERE id=? AND overdue_alerted IS NULL",
+                    t, r["id"]).rowcount:
+            db().commit()
+            chat_pass_overdue(r["id"])
+
+
+def _overdue_watcher():
+    while True:
+        time.sleep(30)
+        try:
+            with app.app_context():
+                check_overdue()
+        except Exception as e:   # noqa: BLE001 - keep the watcher alive
+            print(f"Overdue watcher error: {e}", flush=True)
 
 
 # --------------------------------------------------------------------------
@@ -1413,6 +1591,7 @@ def staff_pass_action(pid):
                  "WHERE id=? AND status='pending'", now(), me, pid)
         audit("pass approved", f"pass {pid}", forward=False)
         log_event("pass_approved", "pass approved by staff", **pass_log_fields(pid))
+        chat_pass_started(pid)
     elif op == "deny" and p["status"] == "pending":
         end_pass(p, me, "denied")
         audit("pass denied", f"pass {pid}", forward=False)
@@ -1890,6 +2069,51 @@ def admin_rules():
         "JOIN hallpass.students a ON a.sid=n.sid_a JOIN hallpass.students b ON b.sid=n.sid_b "
         "ORDER BY a.last_name")
     return render_template("admin_rules.html", settings=settings, pairs=pairs)
+
+
+@app.route("/admin/notifications", methods=["GET", "POST"])
+@admin_required
+def admin_notifications():
+    if request.method == "POST":
+        f = request.form
+        sc = f.get("school", "")
+        if sc not in schools():
+            abort(400)
+        name = school_name(sc, short=True)
+        cfg = chat_config(sc)
+        if f.get("op") == "save":
+            url = (f.get("webhook") or "").strip()
+            if url and not chat.valid_webhook(url):
+                flash("That isn't a Google Chat webhook URL. In the Chat space: Apps & integrations → "
+                      "Webhooks → Add webhook, then copy the URL it shows.", "error")
+                return redirect(url_for("admin_notifications"))
+            if not url and not cfg:
+                flash(f"Paste the {name} space's webhook URL first.", "error")
+                return redirect(url_for("admin_notifications"))
+            if url:
+                set_setting(f"chat_webhook:{sc}", url)
+            set_setting(f"chat_passes:{sc}", "1" if f.get("passes") else "0")
+            set_setting(f"chat_overdue:{sc}", "1" if f.get("overdue") else "0")
+            audit("chat notifications changed", f"{name}: space {chat.space_of(url or cfg['url'])}, "
+                  f"passes {'on' if f.get('passes') else 'off'}, overdue {'on' if f.get('overdue') else 'off'}")
+            flash(f"Saved {name}.", "ok")
+        elif f.get("op") == "remove" and cfg:
+            db().run("DELETE FROM hallpass.settings WHERE name IN (?,?,?)",
+                     f"chat_webhook:{sc}", f"chat_passes:{sc}", f"chat_overdue:{sc}")
+            audit("chat notifications removed", f"{name}: space {chat.space_of(cfg['url'])}")
+            flash(f"{name} won't get Chat notifications any more.", "ok")
+        elif f.get("op") == "test" and cfg:
+            ok, err = chat.send_now(cfg["url"], f"✅ Hall Pass test for {name}: notifications will show up "
+                                               f"in this space.{_chat_link(sc)}")
+            flash(f"Test message sent to the {name} space." if ok else f"Google Chat said: {err}",
+                  "ok" if ok else "error")
+        db().commit()
+        return redirect(url_for("admin_notifications"))
+    rows = []
+    for sc, nm in schools().items():
+        cfg = chat_config(sc)
+        rows.append({"code": sc, "name": nm, "cfg": cfg, "space": chat.space_of(cfg["url"]) if cfg else ""})
+    return render_template("admin_notifications.html", rows=rows, base=chat_base())
 
 
 # --------------------------------------------------------------------------
@@ -2412,6 +2636,7 @@ if __name__ == "__main__":
         if not os.path.isfile(GOOGLE_SERVICE_ACCOUNT_FILE) or not GOOGLE_ADMIN_SUBJECT:
             print("WARNING: STAFF_OUS is set but the service account file or GOOGLE_ADMIN_SUBJECT "
                   "is missing, so only admins can sign in.", flush=True)
+    threading.Thread(target=_overdue_watcher, name="overdue-watcher", daemon=True).start()
     import aeries_sync
     if aeries_sync.configured() and aeries_sync.SYNC_TIME:
         threading.Thread(target=_sync_scheduler, daemon=True).start()

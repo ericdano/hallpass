@@ -16,7 +16,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py eventlog.py aeries_sync.py aeries_api.py demo_data.py reports.py schema.sql schema_postgres.sql ./
+COPY app.py chat.py eventlog.py aeries_sync.py aeries_api.py demo_data.py reports.py schema.sql schema_postgres.sql ./
 COPY templates/ templates/
 COPY static/ static/
 COPY kiosk-client/ kiosk-client/

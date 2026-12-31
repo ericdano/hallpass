@@ -191,6 +191,8 @@ CREATE TABLE IF NOT EXISTS hallpass.passes (
   ended_by       VARCHAR(200) NULL,          -- 'kiosk:<id>', staff email, or 'auto'
   note           VARCHAR(300) NULL
 );
+-- When the Google Chat "overdue" alert went out for this pass (NULL = not yet).
+ALTER TABLE hallpass.passes ADD COLUMN IF NOT EXISTS overdue_alerted BIGINT NULL;
 CREATE INDEX IF NOT EXISTS ix_passes_open ON hallpass.passes(status) WHERE status IN ('pending', 'active');
 CREATE INDEX IF NOT EXISTS ix_passes_sid ON hallpass.passes(sid, requested_at);
 CREATE INDEX IF NOT EXISTS ix_passes_time ON hallpass.passes(requested_at);
