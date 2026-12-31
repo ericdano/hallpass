@@ -123,6 +123,7 @@ SETTING_DEFAULTS = {
     "max_passes_per_day": "0",    # per student, 0 = no limit
     "blackout_start": "10",       # no kiosk passes in the first N minutes of a period
     "blackout_end": "10",         # ...or the last N minutes
+    "camera_scan": "0",           # 1 = kiosks offer "scan my ID with the camera"
 }
 
 app = Flask(__name__)
@@ -965,9 +966,10 @@ def device_state():
         counts[k] = counts.get(k, 0) + 1
     dests = db().all("SELECT * FROM hallpass.destinations WHERE active=1 ORDER BY sort, name")
     busy = dest_busy(room["school"])
+    teacher = room_teacher(room["id"], [s["id"] for s in secs])
     out = open_passes("p.origin_room_id=?", room["id"])
     return jsonify(
-        paired=True, room=room["name"],
+        paired=True, room=room["name"], teacher=teacher, camera=int_setting("camera_scan") == 1,
         period=c["period"]["label"] if c["period"] else None,
         period_ends=hhmm(c["period"]["end_min"]) if c["period"] and c["period"]["end_min"] else None,
         demo=bool(room["demo_period"]),
@@ -982,6 +984,24 @@ def device_state():
                        "full": bool(d["max_out"]) and busy.get(d["id"], 0) >= d["max_out"]}
                       for d in dests],
         out=[_stu_out(p) for p in out])
+
+
+def room_teacher(room_id, section_ids):
+    """Who to show on the kiosk: the teacher(s) of the class meeting now, else the teacher
+    with the most classes in the room."""
+    if section_ids:
+        names = [r["n"] for r in db().all(
+            f"SELECT DISTINCT COALESCE(st.name, st.email) AS n FROM hallpass.section_teachers t "
+            f"JOIN hallpass.staff st ON st.email=t.staff_email "
+            f"WHERE t.section_id IN ({','.join('?' * len(section_ids))}) ORDER BY 1", *section_ids)]
+        if names:
+            return " & ".join(names)
+    return db().scalar(
+        "SELECT TOP 1 COALESCE(st.name, st.email) FROM hallpass.sections s "
+        "JOIN hallpass.section_teachers t ON t.section_id=s.id "
+        "JOIN hallpass.staff st ON st.email=t.staff_email "
+        "WHERE s.active=1 AND COALESCE(s.room_override_id, s.room_id)=? "
+        "GROUP BY COALESCE(st.name, st.email) ORDER BY COUNT(*) DESC, 1", room_id)
 
 
 _id_fails = {}   # device id -> list of failure times

@@ -123,6 +123,22 @@ then pair it again.
 A USB barcode scanner works on any of them: it types the ID and presses Enter, which the kiosk picks up on the main screen
 (scan to return, or scan to start a pass without finding your name).
 
+### Scanning ID cards with the kiosk camera
+
+Turn on **Setup → Rules → Kiosks can scan ID cards with their camera**. Kiosks with a camera then show
+**📷 Scan my ID card** (and a camera button on the ID screen). The student holds the barcode up to the front camera;
+if nothing is read in 10 seconds the kiosk goes back to the main screen and the camera turns off.
+
+- The barcode is decoded on the device (Chrome's built-in detector on ChromeOS/Android, otherwise the bundled
+  ZXing library in `static/vendor/`, Apache-2.0). No picture is sent or saved; only the ID number, as if typed.
+- **Managed Chromebooks / Chrome tablets:** Admin console → Devices → Chrome → Settings → *Video input allowed URLs*:
+  add `https://hallpass.example.org` so the kiosk never shows a permission prompt.
+- **Android (Fully Kiosk):** turn on *Web Content Settings → Enable Webcam Access* and allow Android's camera permission.
+- A USB barcode scanner still works too and is faster; the camera saves buying scanners.
+
+The kiosk header shows the room and teacher ("Room 104 – Jane Smith"): the teacher of the class meeting now, or the
+teacher with the most classes in the room between periods.
+
 ### Demo room (testing a kiosk any time)
 
 On **Setup → Rooms**, open a room and pick a period under **Demo**. That room's kiosk then always acts as that

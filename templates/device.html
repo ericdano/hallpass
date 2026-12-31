@@ -30,6 +30,7 @@
       <div class="k-banner" id="banner" hidden></div>
       <div class="k-hint" id="hint">Tap your name to get a pass</div>
       <div class="k-roster" id="roster"></div>
+      <button class="k-scan" id="scanBtn" hidden>📷 Scan my ID card</button>
       <button class="k-other" id="otherBtn">Not on the list? Enter or scan your student ID</button>
     </div>
     <aside class="k-side">
@@ -54,12 +55,20 @@
       <input id="idInput" class="k-idinput" inputmode="none" autocomplete="off" autocorrect="off"
              spellcheck="false" maxlength="20">
       <div class="k-error" id="idError"></div>
+      <button class="k-usecam" id="useCamBtn" hidden>📷 Scan my card with the camera</button>
       <div class="k-pad" id="pad">
         <button>1</button><button>2</button><button>3</button>
         <button>4</button><button>5</button><button>6</button>
         <button>7</button><button>8</button><button>9</button>
         <button data-k="del">⌫</button><button>0</button><button data-k="go" class="go">Go</button>
       </div>
+    </div>
+    <div id="stepCam" hidden>
+      <h2>Hold up your ID card</h2>
+      <p class="k-muted">Put the barcode inside the box, about a hand's length from the camera.
+         <span id="camLeft"></span></p>
+      <div class="k-camwrap"><video id="camVideo" playsinline muted></video></div>
+      <div class="k-error" id="camError"></div>
     </div>
     <div id="stepResult" class="k-result" hidden>
       <div class="k-big" id="resultIcon"></div>
@@ -108,7 +117,8 @@ function render() {
     }
     return;
   }
-  $('roomName').textContent = state.room;
+  $('roomName').textContent = state.room + (state.teacher ? ' – ' + state.teacher : '');
+  show('scanBtn', camOk()); show('useCamBtn', camOk());
   $('periodLine').textContent = state.period
     ? state.period + (state.course ? ' · ' + state.course : '') + (state.period_ends ? ' · ends ' + state.period_ends : '')
     : '';
@@ -164,6 +174,7 @@ function renderDests() {
 function step(name) {
   show('modal', true);
   show('stepDest', name === 'dest'); show('stepId', name === 'id'); show('stepResult', name === 'result');
+  show('stepCam', name === 'cam');
   show('closeBtn', name !== 'result');
   if (name === 'dest') { $('destTitle').textContent = 'Where are you going, ' + flow.name + '?'; renderDests(); }
   if (name === 'id') {
@@ -182,7 +193,7 @@ function startFlow(f) {
   step(f.mode === 'start' ? 'dest' : 'id');
 }
 
-function closeFlow() { flow = null; show('modal', false); clearTimeout(idleTimer); }
+function closeFlow() { camStop(); flow = null; show('modal', false); clearTimeout(idleTimer); }
 function bumpIdle() { clearTimeout(idleTimer); idleTimer = setTimeout(closeFlow, 30000); }
 
 function result(icon, title, sub, ms) {
@@ -249,6 +260,106 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter') { if (scanBuf.length >= 4) scanned(scanBuf, false); scanBuf = ''; }
   else if (e.key.length === 1) scanBuf += e.key;
 });
+
+// --- Camera ID scanning ------------------------------------------------------------
+// The barcode is decoded here in the browser (Chrome's BarcodeDetector on ChromeOS/Android,
+// else the bundled ZXing library); only the ID number goes to the server.
+const cam = {stream: null, timer: null, decode: null, last: '', lastAt: 0, deadline: 0};
+const ID_RE = /^[0-9A-Za-z]{4,20}$/;
+const CAM_SECONDS = 10;   // no card read by then: back to the main screen
+function camOk() { return !!(state && state.camera && navigator.mediaDevices && navigator.mediaDevices.getUserMedia); }
+
+function loadScript(src) {
+  return new Promise((ok, fail) => { const s = document.createElement('script');
+    s.src = src; s.onload = ok; s.onerror = fail; document.head.appendChild(s); });
+}
+
+async function camDecoder() {
+  if (cam.decode) return cam.decode;
+  if ('BarcodeDetector' in window) {
+    const want = ['code_128', 'code_39', 'code_93', 'codabar', 'itf', 'ean_13', 'ean_8', 'upc_a', 'qr_code'];
+    const have = await BarcodeDetector.getSupportedFormats().catch(() => []);
+    const formats = want.filter(f => have.includes(f));
+    if (formats.length) {
+      const det = new BarcodeDetector({formats});
+      return cam.decode = async c => { const r = await det.detect(c); return r.length ? r[0].rawValue : null; };
+    }
+  }
+  await loadScript('{{ url_for("static", filename="vendor/zxing-0.23.0.min.js") }}');
+  const F = ZXing.BarcodeFormat, hints = new Map();
+  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS,
+            [F.CODE_128, F.CODE_39, F.CODE_93, F.CODABAR, F.ITF, F.EAN_13, F.QR_CODE]);
+  hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  const reader = new ZXing.MultiFormatReader(); reader.setHints(hints);
+  return cam.decode = async c => {
+    try { return reader.decodeWithState(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(
+            new ZXing.HTMLCanvasElementLuminanceSource(c)))).getText(); }
+    catch (e) { return null; }
+  };
+}
+
+function camStop() {
+  clearTimeout(cam.timer); cam.timer = null;
+  if (cam.stream) { cam.stream.getTracks().forEach(t => t.stop()); cam.stream = null; }
+  $('camVideo').srcObject = null;
+}
+
+// Opens the camera and resolves with the ID read (the same value twice in a row), or null.
+function camScan() {
+  return new Promise(async resolve => {
+    $('camError').textContent = '';
+    step('cam'); clearTimeout(idleTimer);
+    let decode;
+    try {
+      decode = await camDecoder();
+      cam.stream = await navigator.mediaDevices.getUserMedia({audio: false,
+        video: {facingMode: 'user', width: {ideal: 1920}, height: {ideal: 1080}}});
+    } catch (e) {
+      camStop();
+      $('camError').textContent = e && e.name === 'NotAllowedError'
+        ? 'This screen isn\'t allowed to use the camera. Type your ID instead.'
+        : 'The camera isn\'t available. Type your ID instead.';
+      setTimeout(() => resolve(null), 2500); return;
+    }
+    const track = cam.stream.getVideoTracks()[0];
+    try { await track.applyConstraints({advanced: [{focusMode: 'continuous'}]}); } catch (e) {}
+    const v = $('camVideo'); v.srcObject = cam.stream; await v.play().catch(() => {});
+    const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', {willReadFrequently: true});
+    cam.last = ''; cam.deadline = Date.now() + CAM_SECONDS * 1000;
+    const loop = async () => {
+      if (!cam.stream) { resolve(null); return; }
+      if (Date.now() > cam.deadline) { camStop(); resolve(null); return; }
+      $('camLeft').textContent = Math.ceil((cam.deadline - Date.now()) / 1000) + 's';
+      if (v.videoWidth) {
+        const scale = Math.min(1, 1280 / v.videoWidth);
+        canvas.width = Math.round(v.videoWidth * scale); canvas.height = Math.round(v.videoHeight * scale);
+        ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+        let text = null;
+        try { text = await decode(canvas); } catch (e) {}
+        text = (text || '').replace(/^\*|\*$/g, '').trim();
+        if (ID_RE.test(text)) {
+          if (text === cam.last && Date.now() - cam.lastAt < 2000) { camStop(); resolve(text); return; }
+          cam.last = text; cam.lastAt = Date.now();
+        }
+      }
+      cam.timer = setTimeout(loop, 120);
+    };
+    loop();
+  });
+}
+
+$('scanBtn').onclick = async () => {
+  flow = {mode: 'cam', name: ''};
+  const id = await camScan();
+  if (!flow) return;                       // cancelled
+  if (id) await scanned(id, false); else closeFlow();   // nothing read: back to the main screen
+};
+$('useCamBtn').onclick = async () => {
+  const id = await camScan();
+  if (!flow) return;
+  if (!id) { closeFlow(); return; }       // nothing read: back to the main screen
+  step('id'); $('idInput').value = id; submitId();
+};
 
 function tick() {
   $('clock').textContent = new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});

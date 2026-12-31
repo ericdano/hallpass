@@ -13,6 +13,11 @@
       <input type="number" name="blackout_start" min="0" max="60" value="{{ settings.blackout_start }}">
       <label>No passes in the last … minutes of a period</label>
       <input type="number" name="blackout_end" min="0" max="60" value="{{ settings.blackout_end }}">
+      <label class="check"><input type="checkbox" name="camera_scan" value="1" {{ 'checked' if settings.camera_scan }}>
+        Kiosks can scan ID cards with their camera</label>
+      <p class="small muted">Adds a "Scan my ID card" button on kiosks that have a camera. The barcode is read on the
+        device; no picture is sent or saved. Managed Chromebooks need the Hall Pass address in the Admin console's
+        <em>Video input allowed URLs</em>; Fully Kiosk needs webcam access turned on.</p>
       <p><button>Save</button></p>
     </form>
     <p class="small muted">Per-room limits are on <a href="{{ url_for('admin_rooms') }}">Rooms</a>; per-destination limits on

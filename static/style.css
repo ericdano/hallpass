@@ -115,6 +115,16 @@ body.kiosk button { font: inherit; color: inherit; cursor: pointer; }
 .k-name:active, .k-dest:active, .k-out:active, .k-pad button:active { transform: scale(.97); filter: brightness(1.3); }
 .k-other { margin-top: auto; align-self: center; background: none; border: 2px dashed #3b4b6b; border-radius: 12px;
            padding: .9rem 1.4rem; font-size: 1.1rem; color: #cfd9e6; margin-top: 1.5rem; }
+.k-scan { align-self: center; margin-top: 1rem; background: #1f6f46; border: 0; border-radius: 12px;
+          padding: 1rem 1.8rem; font-size: 1.3rem; font-weight: 700; }
+.k-camwrap { position: relative; max-width: 640px; margin: 0 auto; }
+.k-camwrap video { width: 100%; max-height: 52vh; object-fit: cover; transform: scaleX(-1);
+                   border-radius: 14px; background: #000; display: block; }
+.k-camwrap::after { content: ""; position: absolute; left: 12%; right: 12%; top: 32%; bottom: 32%;
+                    border: 4px solid #34d399; box-shadow: 0 0 0 2px rgba(0,0,0,.55), inset 0 0 0 2px rgba(0,0,0,.55);
+                    border-radius: 10px; pointer-events: none; }
+.k-usecam { margin-top: .8rem; background: #26355a; border: 0; border-radius: 12px; padding: .7rem 1.2rem;
+            font-size: 1.1rem; }
 .k-side { background: #131d31; padding: 2vh 1.5vw; overflow-y: auto; }
 .k-side h2 { margin: 0 0 1rem; font-size: 1.4rem; }
 .k-out { display: block; width: 100%; text-align: left; background: #1f6f46; border: 0; border-radius: 12px;
