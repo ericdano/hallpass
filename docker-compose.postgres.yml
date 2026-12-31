@@ -67,6 +67,10 @@ services:
       ADMIN_EMAILS: ${ADMIN_EMAILS:?set ADMIN_EMAILS in .env}
       PUBLIC_URL: ${PUBLIC_URL:-}
       TRUST_PROXY: ${TRUST_PROXY:-}
+      # --- Optional log server (Graylog, syslog): empty LOG_SERVER = off ---
+      LOG_SERVER: ${LOG_SERVER:-}
+      LOG_PROTOCOL: ${LOG_PROTOCOL:-syslog-udp}
+      LOG_STUDENT_NAMES: ${LOG_STUDENT_NAMES:-1}
       # --- App ---
       TZ: ${TZ:-America/Los_Angeles}
       ORG_NAME: ${ORG_NAME:-Hall Pass}

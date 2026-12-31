@@ -19,6 +19,7 @@ import functools
 import hashlib
 import hmac
 import io
+import logging
 import os
 import re
 import secrets
@@ -30,7 +31,9 @@ from functools import wraps
 
 import pyodbc
 import segno
-from flask import (Flask, Response, abort, flash, g, has_request_context, jsonify,
+
+import eventlog
+from flask import (Flask, Response, abort, flash, g, got_request_exception, has_request_context, jsonify,
                    redirect, render_template, request, session, url_for)
 from authlib.integrations.flask_client import OAuth, OAuthError
 
@@ -55,6 +58,7 @@ SETTINGS_KEYS = {
     "STAFF_OUS": "AllowedOUs",                       # e.g. ['/Staff', '/Admin']
     "GOOGLE_SERVICE_ACCOUNT_FILE": "ServiceAccountFile",
     "GOOGLE_ADMIN_SUBJECT": "AdminEmail",            # the service account acts as this admin
+    "LOG_SERVER": "logserveraddress",                # district log server (Graylog), syslog UDP 514
 }
 
 
@@ -82,6 +86,7 @@ def _load_settings_file():
 
 
 _load_settings_file()
+eventlog.setup()   # optional log server (LOG_SERVER); see eventlog.py
 
 MSSQL_SERVER = os.environ.get("MSSQL_SERVER", "sqlserver.example.org,1433")
 MSSQL_DATABASE = os.environ.get("MSSQL_DATABASE", "HallPass")
@@ -366,11 +371,54 @@ def set_setting(key, value, d=None):
         d.run("INSERT INTO hallpass.settings(name,value) VALUES(?,?)", key, value)
 
 
-def audit(action, detail="", actor=None):
+def audit(action, detail="", actor=None, forward=True):
+    """Record a staff action in hallpass.audit and (forward=True) send it to the log server."""
     if actor is None and has_request_context():
         actor = session.get("staff_email")
     db().run("INSERT INTO hallpass.audit(at,action,detail,actor) VALUES(?,?,?,?)",
              now(), action[:100], (detail or "")[:1000], (actor or "")[:200] or None)
+    if forward:
+        name = re.sub(r"[^a-z0-9]+", "_", action.lower()).strip("_")
+        refused = "refused" in action or "failed" in action
+        log_event(name, action, logging.WARNING if refused else logging.INFO, actor=actor or None,
+                  detail=detail or None, category="signin" if "sign" in action else "admin")
+
+
+def log_event(name, message, level=logging.INFO, **fields):
+    """An event for the log server (eventlog.py), with who/where filled in from the request."""
+    ctx = {}
+    if has_request_context():
+        ctx["ip"] = request.remote_addr
+        if session.get("staff_email"):
+            ctx.update(actor=session["staff_email"], role=session.get("staff_role"))
+    eventlog.event(name, message, level, **{**ctx, **{k: v for k, v in fields.items() if v is not None}})
+
+
+def pass_log_fields(pid):
+    """Fields describing a pass (student, room, destination, minutes out) for log events."""
+    p = db().one(
+        "SELECT p.id, p.status, p.period_code, p.started_at, p.ended_at, p.max_minutes, "
+        "st.stu_id, st.first_name, st.last_name, st.grade, COALESCE(r.school, st.school) AS school, "
+        "r.name AS room, d.name AS destination FROM hallpass.passes p "
+        "JOIN hallpass.students st ON st.sid=p.sid "
+        "JOIN hallpass.destinations d ON d.id=p.destination_id "
+        "LEFT JOIN hallpass.rooms r ON r.id=p.origin_room_id WHERE p.id=?", pid)
+    if not p:
+        return {"pass_id": pid}
+    f = {"pass_id": pid, **eventlog.student_fields(p), "school": p["school"], "room": p["room"],
+         "destination": p["destination"], "period": p["period_code"], "status": p["status"]}
+    if p["started_at"] and p["ended_at"]:
+        mins = round((p["ended_at"] - p["started_at"]) / 60, 1)
+        f.update(minutes_out=mins, over_limit=int(mins > p["max_minutes"]))
+    return f
+
+
+def _log_request_error(sender, exception, **_):
+    log_event("server_error", f"{type(exception).__name__} on {request.method} {request.path}",
+              logging.ERROR, path=request.path, error=f"{type(exception).__name__}: {exception}"[:300])
+
+
+got_request_exception.connect(_log_request_error, app)
 
 
 def base_url():
@@ -650,6 +698,12 @@ def cleanup_passes():
             return
         _last_cleanup[0] = now()
     t = now()
+    expired = [r["id"] for r in db().all("SELECT id FROM hallpass.passes WHERE status='pending' AND requested_at<?",
+                                         t - PENDING_MINUTES * 60)]
+    stale = [r["id"] for r in db().all("SELECT id FROM hallpass.passes WHERE status='active' AND started_at<?",
+                                       day_start())]
+    if not expired and not stale:
+        return
     db().run("UPDATE hallpass.passes SET status='cancelled', ended_at=?, ended_by='auto', "
              "note=COALESCE(note, 'No teacher answered in time') "
              "WHERE status='pending' AND requested_at<?", t, t - PENDING_MINUTES * 60)
@@ -657,6 +711,12 @@ def cleanup_passes():
              "ended_by='auto', note=COALESCE(note, 'Never marked as back') "
              "WHERE status='active' AND started_at<?", day_start())
     db().commit()
+    for pid in expired:
+        eventlog.event("pass_expired", "pass request expired (no teacher answered)", actor="auto",
+                       **pass_log_fields(pid))
+    for pid in stale:
+        eventlog.event("pass_auto_closed", "pass closed automatically (never marked as back)",
+                       logging.WARNING, actor="auto", **pass_log_fields(pid))
 
 
 OPEN_PASS_SQL = """
@@ -717,7 +777,7 @@ def pass_check(stu, room, dest, staff=False):
     return problems
 
 
-def start_pass(stu, room, dest, created_by, staff=False, note=None):
+def start_pass(stu, room, dest, created_by, staff=False, note=None, override=False):
     """Create a pass (pending if it needs approval). Returns the new pass id."""
     c = room_clock(room) if room else clock_now(stu["school"])
     sections = [s for s in current_sections(room_id=room["id"]) if db().scalar(
@@ -735,13 +795,23 @@ def start_pass(stu, room, dest, created_by, staff=False, note=None):
         "pending" if needs_ok else "active", t, None if needs_ok else t,
         dest["max_minutes"], created_by[:200], created_by[:200] if staff else None,
         (note or "")[:300] or None)
+    log_event("pass_requested" if needs_ok else "pass_started",
+              ("pass requested (waiting for a teacher)" if needs_ok else "pass started")
+              + (" by staff" if staff else " at kiosk"),
+              actor=created_by, source="staff" if staff else "kiosk", override=int(override) if override else None,
+              max_minutes=dest["max_minutes"], note=note or None, **pass_log_fields(pid))
     return pid
 
 
 def end_pass(p, by, status="ended", note=None):
-    db().run("UPDATE hallpass.passes SET status=?, ended_at=?, ended_by=?, "
-             "note=COALESCE(?, note) WHERE id=? AND status IN ('pending','active')",
-             status, now(), by[:200], note, p["id"])
+    cur = db().run("UPDATE hallpass.passes SET status=?, ended_at=?, ended_by=?, "
+                   "note=COALESCE(?, note) WHERE id=? AND status IN ('pending','active')",
+                   status, now(), by[:200], note, p["id"])
+    if cur.rowcount:
+        words = {"ended": "student back", "cancelled": "pass cancelled", "denied": "pass denied"}
+        log_event({"ended": "pass_returned"}.get(status, "pass_" + status),
+                  words.get(status, "pass " + status) + (" (kiosk)" if by.startswith("kiosk:") else ""),
+                  actor=by, ended_by=by, **pass_log_fields(p["id"]))
 
 
 # --------------------------------------------------------------------------
@@ -962,6 +1032,8 @@ def finish_login(info):
 
 @app.route("/logout", methods=["POST"])
 def logout():
+    if session.get("staff_email"):
+        log_event("signed_out", "signed out", category="signin")
     session.clear()
     return redirect(url_for("login"))
 
@@ -1027,6 +1099,8 @@ def device():
         db().run("INSERT INTO hallpass.devices(token_hash,label,created,last_seen) VALUES(?,?,?,?)",
                  sha(token), (request.headers.get("User-Agent") or "")[:200], now(), now())
         db().commit()
+        log_event("kiosk_new", "new kiosk screen (waiting to be paired)",
+                  user_agent=(request.headers.get("User-Agent") or "")[:200])
         resp = redirect(url_for("device"))
         set_long_cookie(resp, "device", token)
         return resp
@@ -1115,6 +1189,7 @@ def _id_locked(dev_id):
 def _id_failed(dev_id):
     with _id_lock:
         _id_fails.setdefault(dev_id, []).append(now())
+    return _id_locked(dev_id)
 
 
 def _norm_id(s):
@@ -1135,7 +1210,14 @@ def _check_student_id(dev, stu_id, sid=None):
     stu_id = _norm_id(stu_id)
     stu = db().one("SELECT * FROM hallpass.students WHERE stu_id=? AND active=1", stu_id) if stu_id else None
     if not stu or (sid is not None and stu["sid"] != sid):
-        _id_failed(dev["id"])
+        locked = _id_failed(dev["id"])
+        tapped = db().one("SELECT * FROM hallpass.students WHERE sid=?", sid) if sid is not None else None
+        log_event("student_id_rejected", "wrong student ID at kiosk", logging.WARNING,
+                  actor=f"kiosk:{dev['id']}", room=dev.get("room_name"), typed_id=stu_id or None,
+                  **{"tapped_" + k: v for k, v in eventlog.student_fields(tapped).items()})
+        if locked:
+            log_event("kiosk_id_locked", f"kiosk paused ID entry after {ID_FAIL_LIMIT} wrong IDs",
+                      logging.WARNING, actor=f"kiosk:{dev['id']}", room=dev.get("room_name"))
         return None, "That ID doesn't match. Try again, or ask your teacher."
     return stu, None
 
@@ -1155,6 +1237,8 @@ def device_scan():
         db().commit()
         return jsonify(ok=True, action="returned", name=stu["first_name"])
     if p:
+        log_event("pass_refused", "pass refused at kiosk", actor=f"kiosk:{dev['id']}", room=dev.get("room_name"),
+                  reason="already has a pass open from another room", **eventlog.student_fields(stu))
         return jsonify(ok=False, error=f"{stu['first_name']}, you have a pass open from another room.")
     return jsonify(ok=True, action="choose", sid=stu["sid"], name=stu["first_name"])
 
@@ -1177,6 +1261,9 @@ def device_pass():
         return jsonify(ok=False, error="Pick where you're going."), 400
     problems = pass_check(stu, room, dest)
     if problems:
+        log_event("pass_refused", "pass refused at kiosk", actor=f"kiosk:{dev['id']}", room=room["name"],
+                  school=room["school"], destination=dest["name"], reason=" ".join(problems),
+                  **eventlog.student_fields(stu))
         return jsonify(ok=False, error=" ".join(problems))
     pid = start_pass(stu, room, dest, f"kiosk:{dev['id']}")
     db().commit()
@@ -1321,13 +1408,14 @@ def staff_pass_action(pid):
     if op == "approve" and p["status"] == "pending":
         db().run("UPDATE hallpass.passes SET status='active', started_at=?, approved_by=? "
                  "WHERE id=? AND status='pending'", now(), me, pid)
-        audit("pass approved", f"pass {pid}")
+        audit("pass approved", f"pass {pid}", forward=False)
+        log_event("pass_approved", "pass approved by staff", **pass_log_fields(pid))
     elif op == "deny" and p["status"] == "pending":
         end_pass(p, me, "denied")
-        audit("pass denied", f"pass {pid}")
+        audit("pass denied", f"pass {pid}", forward=False)
     elif op == "end" and p["status"] in ("pending", "active"):
         end_pass(p, me, "ended" if p["status"] == "active" else "cancelled")
-        audit("pass ended by staff", f"pass {pid}")
+        audit("pass ended by staff", f"pass {pid}", forward=False)
     db().commit()
     return redirect(_safe_next(request.form.get("next")) or url_for("staff_home"))
 
@@ -1356,9 +1444,9 @@ def staff_pass_new():
         flash(" ".join(problems) + ("" if already_out else
               " To create it anyway, tick “Override” and try again."), "error")
         return redirect(url_for("staff_home"))
-    start_pass(stu, room, dest, g.me["email"], staff=True, note=f.get("note"))
+    start_pass(stu, room, dest, g.me["email"], staff=True, note=f.get("note"), override=bool(problems))
     audit("pass created by staff", f"{stu['first_name']} {stu['last_name']} -> {dest['name']}"
-          + (" (override)" if problems else ""))
+          + (" (override)" if problems else ""), forward=False)
     db().commit()
     flash(f"Pass started: {stu['first_name']} {stu['last_name']} to {dest['name']}.", "ok")
     return redirect(url_for("staff_home"))
@@ -2177,10 +2265,13 @@ def run_aeries_sync(actor):
                 set_setting("sync_status", "failed", d)
                 set_setting("sync_result", f"{type(e).__name__}: {e}"[:400], d)
             set_setting("sync_finished", str(now()), d)
+            result = d.scalar("SELECT value FROM hallpass.settings WHERE name='sync_result'")
             d.run("INSERT INTO hallpass.audit(at,action,detail,actor) VALUES(?,?,?,?)",
-                  now(), "aeries sync", d.scalar("SELECT value FROM hallpass.settings "
-                                                 "WHERE name='sync_result'"), actor)
+                  now(), "aeries sync", result, actor)
             d.commit()
+            ok = d.scalar("SELECT value FROM hallpass.settings WHERE name='sync_status'") == "ok"
+            eventlog.event("aeries_sync", "Aeries sync " + ("finished" if ok else "FAILED"),
+                           logging.INFO if ok else logging.ERROR, actor=actor, result=result)
         finally:
             d.close()
             _sync_lock.release()
@@ -2272,6 +2363,7 @@ def _cli_admins(cmd, args):
         d.run("INSERT INTO hallpass.audit(at,action,detail,actor) VALUES(?,?,?,'cli')",
               now(), cmd, email)
         d.commit()
+        eventlog.event(cmd.replace("-", "_"), cmd, actor="cli", detail=email, category="admin")
     finally:
         d.close()
 

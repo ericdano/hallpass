@@ -272,6 +272,48 @@ date: "Special: Dec 16". Like calendar schedules from SQL, they're read-only in 
 It stores no Aeries copy. The sync reads the API and writes straight into these tables, keeping what admins changed.
 Reports work the same; for your own queries use `SELECT … FROM hallpass.v_passes`.
 
+## Logging to a log server (Graylog, syslog)
+
+Hall Pass can send every event to a log server. This is optional: with no `LOG_SERVER`, events only go to the
+container log (`docker logs hallpass`). Here `LOG_SERVER` comes from `logserveraddress` in settings.json, like
+teacherportal: syslog over UDP port 514 into Graylog. Sending runs on a background thread. If the log server is down,
+kiosks and pages don't slow down: Hall Pass prints one warning a minute and tries again.
+
+| Event | When |
+|---|---|
+| `pass_started`, `pass_requested` | a pass starts, or waits for a teacher (kiosk or staff; `source`, `override`) |
+| `pass_approved`, `pass_denied` | a teacher answers a request |
+| `pass_returned`, `pass_cancelled` | the student is back (kiosk or staff), or a pending request is withdrawn |
+| `pass_refused` | a kiosk said no, with the `reason` (room full, blackout, no-meet, daily limit, …) |
+| `pass_expired`, `pass_auto_closed` | no teacher answered in time; a pass was never closed and was ended overnight |
+| `student_id_rejected`, `kiosk_id_locked` | a wrong ID was typed or scanned (`typed_id`, the tapped student); a kiosk paused after 5 |
+| `kiosk_new`, `device_paired`, `device_unpaired`, `device_removed` | kiosk screens |
+| `signed_in`, `sign_in_refused`, `signed_out`, `view_only_staff_added`, `sign_in_ou_check_failed` | staff sign-in (`ip`, org unit) |
+| `room_changed`, `rules_changed`, `staff_added`, `calendar_changed`, `passes_exported`, `passes_pdf`, … | every admin change and report download (the same list as **Log** in the admin menu) |
+| `aeries_sync` | each sync, with its result (`ERROR` if it failed) |
+| `server_error` | an unexpected error on a page (path and error) |
+
+Pass events carry `pass_id`, `student_id`, `student` and `grade` (leave names out with `LOG_STUDENT_NAMES=0`),
+`school`, `room`, `destination`, `period`, `status`, and, once back, `minutes_out` and `over_limit`. Every event
+has `event`, `actor` (staff email, `kiosk:<id>`, or `auto`) and, from a browser, `ip`. A syslog line looks like this:
+
+```
+hallpass: INFO pass started at kiosk | event=pass_started actor=kiosk:12 pass_id=5521 student_id=100185 student="Ava Chen" grade=10 room="Room 104" destination=Restroom period=P3
+```
+
+In Graylog, add a **Key=value pairs** extractor on the syslog input to make each `key=value` a searchable field
+(for example `event:pass_refused AND room:"Room 104"`). With `LOG_PROTOCOL=gelf-udp` (a GELF input, port 12201),
+the fields arrive already split, as `_event`, `_student_id`, …
+
+| Variable | What it does |
+|---|---|
+| `LOG_SERVER` | log server host or `host:port`; empty = off (settings file: `logserveraddress`) |
+| `LOG_PROTOCOL` | `syslog-udp` (default), `syslog-tcp`, `gelf-udp` or `gelf-tcp` |
+| `LOG_PORT` | default 514 (syslog) or 12201 (GELF) |
+| `LOG_FACILITY` | syslog facility, default `user` (e.g. `local0`) |
+| `LOG_STUDENT_NAMES` | `0` sends student IDs only, no names or grades |
+| `LOG_STDOUT` | `0` stops printing events to the container log |
+
 ## Settings (environment variables)
 
 | Variable | What it does |
@@ -301,6 +343,7 @@ Reports work the same; for your own queries use `SELECT … FROM hallpass.v_pass
 | `ORG_NAME` | name shown in the header |
 | `PUBLIC_URL` | the address kiosks and phones use, if the server sees a different hostname |
 | `TRUST_PROXY` | `1` behind Nginx Proxy Manager |
+| `LOG_SERVER`, `LOG_PROTOCOL`, … | optional log server, see [Logging to a log server](#logging-to-a-log-server-graylog-syslog) |
 | `DEV_LOGIN` | **testing only**: `1` allows signing in as any staff email without Google |
 
 ## Things to know

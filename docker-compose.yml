@@ -35,6 +35,9 @@ services:
       # --- Staff sign-in (Google client from settings.json) ---
       ADMIN_EMAILS: "admin@example.org"   # first admin; used only while there are none
       STAFF_DOMAIN: "yourdistrict.org"   # only accounts from this Google domain may sign in
+      # --- Event log: Graylog at logserveraddress (settings.json), syslog UDP 514 (README) ---
+      # LOG_PROTOCOL: "syslog-udp"              # or syslog-tcp, gelf-udp, gelf-tcp
+      # LOG_STUDENT_NAMES: "0"                  # student IDs only
       # --- App ---
       TZ: America/Los_Angeles
       ORG_NAME: "Hall Pass"
