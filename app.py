@@ -230,7 +230,8 @@ SCHEMA_CHECK = """SELECT CASE WHEN OBJECT_ID('hallpass.v_passes') IS NULL
     OR OBJECT_ID('hallpass.schools') IS NULL
     OR COL_LENGTH('hallpass.calendar', 'school') IS NULL
     OR COL_LENGTH('hallpass.bell_schedules', 'days') IS NULL
-    OR COL_LENGTH('hallpass.rooms', 'demo_period') IS NULL THEN 1 ELSE 0 END"""
+    OR COL_LENGTH('hallpass.rooms', 'demo_period') IS NULL
+    OR OBJECT_ID('hallpass.aeries_days') IS NULL THEN 1 ELSE 0 END"""
 
 
 def run_sql_script(d, path):
@@ -414,16 +415,31 @@ def room_label(room):
     return f"{school_name(sch, short=True)} · {name}" if sch and len(schools()) > 1 else name
 
 
+def aeries_calendar_range(school):
+    """(first, last) date of the Aeries school calendar for a school, or (None, None)."""
+    if "aeries_ranges" not in g:
+        g.aeries_ranges = {r["school"]: (r["a"], r["b"]) for r in db().all(
+            "SELECT school, MIN(day) AS a, MAX(day) AS b FROM hallpass.aeries_days GROUP BY school")}
+    return g.aeries_ranges.get(school, (None, None))
+
+
 def schedule_for(day, school=None):
     """(schedule id or None, why) for a school on a date.
 
-    why: 'calendar' (a calendar entry decided it; None = no school), 'default' (the weekday
-    default), or 'unset' (a weekday with no default schedule). Weekends with nothing set: 'weekend'."""
+    why: 'calendar' (a Hall Pass calendar entry decided it; None = no school), 'aeries' (the Aeries
+    school calendar decided it; None = holiday or not a school day), 'default' (the weekday default),
+    or 'unset' (a weekday with no default schedule). Weekends with nothing set: 'weekend'."""
     rows = db().all("SELECT school, schedule_id FROM hallpass.calendar WHERE day=? AND school IN (?, '')",
                     day, school or "")
     row = next((r for r in rows if r["school"] == (school or "")), None) or (rows[0] if rows else None)
     if row:
         return row["schedule_id"], "calendar"
+    if school:
+        a = db().one("SELECT schedule_id FROM hallpass.aeries_days WHERE school=? AND day=?", school, day)
+        if a:
+            return a["schedule_id"], "aeries"
+        if aeries_calendar_range(school)[0]:
+            return None, "aeries"            # the school uses the Aeries calendar, and this isn't a school day
     letter = DAY_LETTERS[day.weekday()]
     sid = None
     if school:
@@ -1476,6 +1492,12 @@ def admin_schedules():
                                    + ("school=?" if school else "school IS NULL"),
                                    sid, *([school] if school else [])):
             abort(404)
+        if sid and op != "add_schedule" and db().scalar(
+                "SELECT aeries_key FROM hallpass.bell_schedules WHERE id=?", sid) is not None:
+            flash("That schedule comes from Aeries and is rebuilt every night, so change it in Aeries. "
+                  "To run something different on a day, add your own schedule (you can copy this one) "
+                  "and pick it on the Calendar.", "error")
+            return redirect(url_for("admin_schedules", school=school or "", s=sid))
         if op == "add_schedule":
             name = (f.get("name") or "").strip()[:60]
             if name:
@@ -1539,7 +1561,8 @@ def admin_schedules():
         return redirect(url_for("admin_schedules", school=school or "", s=sid or ""))
     where = "school=?" if school else "school IS NULL"
     args = [school] if school else []
-    schedules = db().all(f"SELECT * FROM hallpass.bell_schedules WHERE {where} ORDER BY name", *args)
+    schedules = db().all(f"SELECT * FROM hallpass.bell_schedules WHERE {where} "
+                         f"ORDER BY CASE WHEN aeries_key IS NULL THEN 1 ELSE 0 END, aeries_key, name", *args)
     sel = request.args.get("s", type=int)
     if sel not in {x["id"] for x in schedules}:
         sel = schedules[0]["id"] if schedules else None
@@ -1550,9 +1573,13 @@ def admin_schedules():
         "LEFT JOIN hallpass.rooms r ON r.id=COALESCE(s.room_override_id, s.room_id) WHERE s.active=1"
         + (" AND COALESCE(s.school, r.school)=?" if school else "") + " ORDER BY s.period_code", *args)]
     copyable = db().all("SELECT id, name, school FROM hallpass.bell_schedules ORDER BY school, name")
+    first, last = aeries_calendar_range(school) if school else (None, None)
+    aeries_days = db().scalar("SELECT COUNT(*) FROM hallpass.aeries_days WHERE school=? AND schedule_id IS NOT NULL",
+                              school) if first else 0
     return render_template("admin_schedules.html", schedules=schedules, sel=sel, periods=periods,
                            codes=codes, school=school, school_list=schools(), copyable=copyable,
-                           coverage=_coverage(school))
+                           coverage=_coverage(school), aeries_first=first, aeries_last=last,
+                           aeries_days=aeries_days)
 
 
 @app.route("/admin/calendar", methods=["GET", "POST"])
@@ -1621,19 +1648,23 @@ def admin_calendar():
             sid, why = schedule_for(d, school)
             row = db().one("SELECT note FROM hallpass.calendar WHERE day=? AND school IN (?, '') "
                            "ORDER BY CASE WHEN school='' THEN 1 ELSE 0 END", d, school or "") \
-                if why == "calendar" else None
+                if why == "calendar" else \
+                db().one("SELECT note FROM hallpass.aeries_days WHERE school=? AND day=?", school, d) \
+                if why == "aeries" else None
             week.append({"day": d, "label": names.get(sid, "") if sid else
-                         ("No school" if why == "calendar" else
+                         ("No school" if why == "calendar" or (why == "aeries" and row) else
                           "No schedule set" if why == "unset" else ""),
                          "note": row["note"] if row else None, "special": why == "calendar",
-                         "school": bool(sid), "unset": why == "unset"})
+                         "aeries": why == "aeries", "school": bool(sid), "unset": why == "unset"})
         weeks.append(week)
     later = db().all("SELECT * FROM hallpass.calendar WHERE day>? AND school IN (?, '') ORDER BY day",
                      start + timedelta(days=41), school or "")
     own = db().all("SELECT DISTINCT name FROM hallpass.bell_schedules WHERE school=? OR school IS NULL "
                    "ORDER BY name", school)
     every = db().all("SELECT DISTINCT name FROM hallpass.bell_schedules ORDER BY name")
+    first, last = aeries_calendar_range(school) if school else (None, None)
     return render_template("admin_calendar.html", weeks=weeks, later=later, names=names,
+                           aeries_first=first, aeries_last=last,
                            today=date.today(), school=school, school_list=schools(),
                            own_names=[r["name"] for r in own], all_names=[r["name"] for r in every])
 

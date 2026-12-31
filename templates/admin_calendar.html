@@ -14,13 +14,18 @@
     <table class="cal">
       <tr>{% for n in day_names %}<th>{{ n }}</th>{% endfor %}</tr>
       {% for week in weeks %}<tr>
-        {% for d in week %}<td class="{{ 'today' if d.day == today }} {{ 'special' if d.special }} {{ 'off' if not d.school }} {{ 'unset' if d.unset }}">
+        {% for d in week %}<td class="{{ 'today' if d.day == today }} {{ 'special' if d.special }} {{ 'off' if not d.school }} {{ 'unset' if d.unset }}" {% if d.aeries %}title="From the Aeries calendar"{% endif %}>
           <div class="small muted">{{ d.day.strftime('%b %-d') }}</div>
           <div class="small">{{ d.label }}</div>{% if d.note %}<div class="small muted">{{ d.note }}</div>{% endif %}</td>{% endfor %}
       </tr>{% endfor %}
     </table>
+    {% if aeries_first %}
+    <p class="small muted">Days come from the Aeries calendar ({{ aeries_first.strftime('%b %-d, %Y') }} – {{ aeries_last.strftime('%b %-d, %Y') }}).
+       Yellow = your own entry, which wins over Aeries for that day.</p>
+    {% else %}
     <p class="small muted">Yellow = calendar entry. Red = a school day with no bell schedule (kiosks closed):
        set the weekday defaults on <a href="{{ url_for('admin_schedules', school=school or '') }}">Bell schedules</a>.</p>
+    {% endif %}
     {% if later %}<h3>Later</h3><ul class="small">{% for r in later %}
       <li>{{ r.day.strftime('%a %b %-d, %Y') }}: {{ names.get(r.schedule_id, 'No school') if r.schedule_id else 'No school' }}{% if r.note %} ({{ r.note }}){% endif %}{% if not r.school %} <span class="muted">· all schools</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
   </div>
@@ -36,7 +41,7 @@
         <optgroup label="Bell schedule" id="ownNames">
           {% for n in own_names %}<option value="name:{{ n }}">{{ n }}</option>{% endfor %}
         </optgroup>
-        <option value="normal">Back to normal (weekday default)</option>
+        <option value="normal">Back to normal ({{ 'Aeries calendar' if aeries_first else 'weekday default' }})</option>
       </select>
       {% if school_list|length > 1 %}
       <label class="check"><input type="checkbox" name="all_schools" value="1" id="allChk"> Apply to all schools</label>

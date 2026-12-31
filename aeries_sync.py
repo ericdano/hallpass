@@ -114,6 +114,31 @@ FROM FTF f
 WHERE f.DEL = 0 AND f.SQ IN (SELECT m.FSQ FROM MST m WHERE m.DEL = 0 AND {schools} {extra})"""
 
 
+# Aeries school calendar (optional tables; used when DAY, BSD and FTT are all present):
+# DAY = each school date with its bell schedule key (BS) and holiday code (HO, '' = school day);
+# BSD = bell schedule names; FTT = a flex period's times on a given bell schedule
+# (00:00-00:00 = doesn't meet; no row = the period's normal FTF time).
+CAL_DAYS_SQL = f"""
+SELECT CAST(y.SC AS varchar(10)) AS school, CAST(y.DT AS date) AS day, LTRIM(RTRIM(y.HO)) AS ho, y.BS AS bs
+FROM DAY y WHERE {_schools_sql('y.SC')}"""
+
+CAL_DEFS_SQL = f"""
+SELECT CAST(b.SC AS varchar(10)) AS school, b.KY AS bs, LTRIM(RTRIM(b.TI)) AS title
+FROM BSD b WHERE b.DEL = 0 AND {_schools_sql('b.SC')}"""
+
+CAL_FLEX_SQL = f"""
+SELECT f.SQ AS sq, CAST(f.SC AS varchar(10)) AS school, LTRIM(RTRIM(f.YR)) AS yr, LTRIM(RTRIM(f.STI)) AS code,
+       f.DE AS label, DATEPART(hour, f.ST) * 60 + DATEPART(minute, f.ST) AS start_min,
+       DATEPART(hour, f.ET) * 60 + DATEPART(minute, f.ET) AS end_min
+FROM FTF f WHERE f.DEL = 0 AND {_schools_sql('f.SC')}"""
+
+CAL_TIMES_SQL = f"""
+SELECT t.KY AS bs, t.FSQ AS fsq, DATEPART(hour, t.ST) * 60 + DATEPART(minute, t.ST) AS start_min,
+       DATEPART(hour, t.ET) * 60 + DATEPART(minute, t.ET) AS end_min
+FROM FTT t JOIN FTF f ON f.SQ = t.FSQ
+WHERE t.DEL = 0 AND f.DEL = 0 AND {_schools_sql('f.SC')}"""
+
+
 def _q(v):
     return "{" + v.replace("}", "}}") + "}"
 
@@ -159,9 +184,82 @@ def fetch_aeries():
                         if _fetch(conn, "SELECT OBJECT_ID('LOC') AS t")[0]["t"] else []),
             "periods": _fetch(conn, PERIODS_SQL.format(schools=_schools_sql("m.SC"),
                                                        extra=mst_filter()), *sc),
+            **_fetch_calendar(conn, sc),
         }
     finally:
         conn.close()
+
+
+def _fetch_calendar(conn, sc):
+    """The Aeries school calendar, if this copy of Aeries has DAY, BSD and FTT (else {})."""
+    have = _fetch(conn, "SELECT OBJECT_ID('DAY') AS a, OBJECT_ID('BSD') AS b, OBJECT_ID('FTT') AS c")[0]
+    if not all(have.values()):
+        return {}
+    return {"cal_days": _fetch(conn, CAL_DAYS_SQL, *sc), "cal_defs": _fetch(conn, CAL_DEFS_SQL, *sc),
+            "cal_flex": _fetch(conn, CAL_FLEX_SQL, *sc), "cal_times": _fetch(conn, CAL_TIMES_SQL, *sc)}
+
+
+def school_year_of(days):
+    """'2026-2027' for a list of dates (by the middle one; the year starts in July)."""
+    mid = sorted(days)[len(days) // 2]
+    y = mid.year if mid.month >= 7 else mid.year - 1
+    return f"{y}-{y + 1}"
+
+
+def apply_calendar(d, data, school_names, say):
+    """Bell schedules and school days from the Aeries calendar. For each school in DAY: one Hall
+    Pass schedule per Aeries bell schedule in use (marked with aeries_key; rebuilt every sync),
+    and hallpass.aeries_days = which schedule runs on each date (NULL = holiday).
+    Returns (schools done, warnings). Manual calendar entries in Hall Pass still win."""
+    warnings, done = [], set()
+    days_by = {}
+    for r in data.get("cal_days") or []:
+        days_by.setdefault(r["school"], []).append(r)
+    titles = {(r["school"], r["bs"]): r["title"] for r in data.get("cal_defs") or []}
+    times = {(r["bs"], r["fsq"]): r for r in data.get("cal_times") or []}
+    for school, days in sorted(days_by.items()):
+        name = (school_names.get(school) or f"School {school}").replace(" High School", "")
+        yr = school_year_of([r["day"] for r in days])
+        flex = [f for f in data.get("cal_flex") or [] if f["school"] == school and f["yr"] == yr]
+        if not flex:
+            warnings.append(f"{name}: no {yr} flex periods in FTF, so its calendar wasn't used")
+            continue
+        existing = {r["aeries_key"]: r["id"] for r in d.all(
+            "SELECT id, aeries_key FROM hallpass.bell_schedules WHERE school=? AND aeries_key IS NOT NULL", school)}
+        ids = {}
+        for bs in sorted({r["bs"] for r in days if not r["ho"]}):
+            periods = []
+            for f in flex:
+                t = times.get((bs, f["sq"])) if bs else None
+                start, end = (f["start_min"], f["end_min"]) if t is None else (t["start_min"], t["end_min"])
+                if start is None or end is None or end <= start:
+                    continue                      # 00:00-00:00: this period doesn't meet that day
+                periods.append({"code": f["code"][:10], "label": (f["label"] or f["code"])[:40],
+                                "start_min": start, "end_min": end})
+            title = (titles.get((school, bs)) or ("All periods" if bs == 0 else f"Aeries schedule {bs}"))[:60]
+            sid = existing.get(bs)
+            if sid:
+                d.run("UPDATE hallpass.bell_schedules SET name=?, days=NULL WHERE id=?", title, sid)
+                d.run("DELETE FROM hallpass.periods WHERE schedule_id=?", sid)
+            else:
+                sid = d.insert("INSERT INTO hallpass.bell_schedules(name,school,aeries_key) OUTPUT INSERTED.id "
+                               "VALUES(?,?,?)", title, school, bs)
+            d.many("INSERT INTO hallpass.periods(schedule_id,code,label,start_min,end_min) VALUES(?,?,?,?,?)",
+                   [(sid, p["code"], p["label"], p["start_min"], p["end_min"]) for p in periods])
+            ids[bs] = sid
+            warnings += [f"{name} {title}: {w}" for w in check_periods(periods) if "overlap" not in w]
+        d.run("DELETE FROM hallpass.aeries_days WHERE school=?", school)
+        d.many("INSERT INTO hallpass.aeries_days(school,day,schedule_id,note) VALUES(?,?,?,?)",
+               [(school, r["day"], None if r["ho"] else ids.get(r["bs"]), "Holiday" if r["ho"] else None)
+                for r in days])
+        # Aeries schedules no longer used (unless a manual calendar entry still points at one).
+        for bs, sid in existing.items():
+            if bs not in ids and not d.scalar("SELECT COUNT(*) FROM hallpass.calendar WHERE schedule_id=?", sid):
+                d.run("DELETE FROM hallpass.bell_schedules WHERE id=?", sid)
+        done.add(school)
+        n_school = sum(1 for r in days if not r["ho"])
+        say(f"Calendar for {name} ({yr}): {n_school} school days, {len(ids)} bell schedules.")
+    return done, warnings
 
 
 # --- Bell schedules from flex periods -------------------------------------------------
@@ -215,7 +313,7 @@ def check_periods(periods):
     return warn
 
 
-def prefill_schedules(d, periods, school_names, say):
+def prefill_schedules(d, periods, school_names, say, skip=()):
     """Create bell schedules for each school that has none yet. Returns warnings.
 
     The Monday group (all periods) becomes the Monday default: in Aeries its times are the real
@@ -227,6 +325,8 @@ def prefill_schedules(d, periods, school_names, say):
         by_school.setdefault(p["school"], {})[p["code"]] = p   # one row per code
     for school, ps in sorted(by_school.items()):
         name = (school_names.get(school) or f"School {school}").replace(" High School", "")
+        if school in skip:
+            continue
         if d.scalar("SELECT COUNT(*) FROM hallpass.bell_schedules WHERE school=?", school):
             continue
         plans, loose = plan_schedules(list(ps.values()))
@@ -336,8 +436,10 @@ def sync(d, verbose=False, data=None):
         d.run("INSERT INTO hallpass.schools(code,name) VALUES(?,?)", code[:10], f"School {code}")
         say(f"School {code}: no name in Aeries data (no LOC table); rename it in hallpass.schools.")
     names = {**known, **names}
+    cal_done, cal_warn = apply_calendar(d, data, names, say)
+    warnings += cal_warn
     if data.get("periods"):
-        warnings += prefill_schedules(d, data["periods"], names, say)
+        warnings += prefill_schedules(d, data["periods"], names, say, skip=cal_done)
 
     # Rooms: one per distinct (school, MST.RM). Room numbers match case-insensitively, like
     # SQL Server does ('Gym' and 'GYM' are the same room).

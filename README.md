@@ -95,17 +95,21 @@ docker compose exec hallpass python app.py list-admins
 
 1. **Aeries sync** (Setup → Aeries sync): creates the schools, rooms (`MST.RM`), classes with their period, teachers, rosters,
    and a first set of bell schedules for each school (below).
-2. **Bell schedules** (one tab per school): every school needs a schedule ticked for each weekday. The sync builds them from
-   the Aeries flex periods (`FTF`), grouping periods by the days in their description ("Period 1 M/T/TH"):
-   - **Mon**: all periods with the Aeries times, already the Monday default.
-   - **Tue/Thu (check times)**, **Wed (check times)**, **Fri (check times)** (names vary by school): the right periods, but with
-     the Monday times, and *not switched on*, because block periods are longer. Fix the times, rename, tick the days.
-   - Periods whose description names no day (Academy, Period 8) aren't placed: add them to the right day's schedule.
+2. **Bell schedules** come from the **Aeries school calendar** when your copy of Aeries has the `DAY`, `BSD` and `FTT`
+   tables: every school day gets the bell schedule Aeries has for it (Tues/Thurs, Academy, finals...), holidays close the
+   kiosks, and the nightly sync keeps it all current. These schedules are marked *Aeries* and can't be edited in Hall Pass.
+   - `DAY`: each date's bell schedule (`DAY.BS`; 0 = the default all-periods day) and holiday code (`DAY.HO`). Dates Aeries
+     doesn't list (weekends, summer) are not school days.
+   - `BSD`: the schedule names. `FTT`: each flex period's times on a schedule (00:00–00:00 = doesn't meet; no row = the
+     period's normal `FTF` time).
    - The sync's result lists anything that looks wrong (e.g. a 5-minute period).
-   Period **codes must match Aeries** (`FTF.STI`: `P1`, `Acad`…), because that's how a kiosk knows which class is in its room.
-   Schedules can be copied between schools.
-3. **Calendar** (per school): mark holidays and breaks (*No school*, tick *Apply to all schools*), finals and minimum days.
-   Applied to all schools, a schedule is matched by name, so give each school's minimum day the same name.
+
+   **Without those tables**, the sync builds a first set of schedules from the flex periods (`FTF`), grouped by the days in
+   their description ("Period 1 M/T/TH"): **Mon** (the Monday default) and **Tue/Thu / Wed / Fri (check times)**, which need
+   their times fixed and days ticked. Period **codes must match Aeries** (`FTF.STI`: `P1`, `Acad`…).
+3. **Calendar** (per school): your own entries win over Aeries for that day: a rally or assembly (add your own schedule,
+   copied from an Aeries one, and pick it), or *No school*. *Back to normal* returns the day to Aeries. Applied to all
+   schools, a schedule is matched by name.
 4. **Destinations**: e.g. Restroom (max 4 out school-wide, 8 minutes), Nurse (teacher approves), Library (teacher approves).
 5. **Rules**: passes per day, no passes in the first/last N minutes, students who can't be out together.
 6. **Rooms**: rename Aeries rooms if you like ("Room 214" → "Science Lab", which is safe across syncs), set how many can be out at
@@ -161,7 +165,8 @@ students. Set it back to *off* when you're done.
 | `STU` (`DEL=0`, `TG=''`) | students, matched on `STU.ID`, the ID students type or scan |
 | `STF` + `SSE` | teachers (staff role `teacher`), matched on `STF.EM` email |
 | `MST` + `CRS` + `FTF` | classes: room `RM`, course name, period `FTF.STI` (via `MST.FSQ`; flex periods, so `MST.PD` is 0) |
-| `FTF` | first bell schedules for a school that has none (see above) |
+| `DAY` + `BSD` + `FTT` + `FTF` | bell schedules and school days from the Aeries calendar (see above) |
+| `FTF` alone | first bell schedules for a school that has none, if the calendar tables aren't there |
 | `MST.RM` | rooms, one per distinct room number per school, named "Room &lt;RM&gt;" |
 | `SEC` (`DEL=0`) | rosters |
 

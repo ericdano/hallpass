@@ -130,6 +130,24 @@ CREATE TABLE hallpass.periods (
 );
 GO
 
+-- Bell schedules made from the Aeries calendar carry the Aeries key (BSD.KY / DAY.BS; 0 = the
+-- default all-periods day). The sync rebuilds them, so they aren't edited in Hall Pass.
+IF COL_LENGTH('hallpass.bell_schedules', 'aeries_key') IS NULL
+  ALTER TABLE hallpass.bell_schedules ADD aeries_key INT NULL;
+GO
+
+-- The Aeries school calendar: which bell schedule runs at a school on each date (from DAY;
+-- NULL = holiday). Replaced every sync. A hallpass.calendar entry for the date still wins.
+IF OBJECT_ID('hallpass.aeries_days') IS NULL
+CREATE TABLE hallpass.aeries_days (
+  school      NVARCHAR(10)  NOT NULL,
+  day         DATE          NOT NULL,
+  schedule_id INT           NULL REFERENCES hallpass.bell_schedules(id),
+  note        NVARCHAR(100) NULL,
+  PRIMARY KEY (school, day)
+);
+GO
+
 -- Which schedule runs on a date, overriding the weekday default.
 -- school '' = every school; schedule_id NULL = no school that day.
 -- A row for a school wins over the '' row for the same day.
