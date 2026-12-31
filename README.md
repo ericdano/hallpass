@@ -408,3 +408,7 @@ docker compose run --rm hallpass python app.py demo-data
 ```
 This loads three rooms, 75 made-up students (IDs 100000, 100037, 100074, …), three demo teachers, and an
 *All day (demo)* schedule on today's date so the kiosk works whenever you test. Only use it on an empty database.
+
+## License
+
+[MIT](LICENSE). Bundled: ZXing barcode library (`static/vendor/`), Apache-2.0.

@@ -27,7 +27,8 @@ USER hallpass
 # Release version (set by the release build from the git tag; "dev" for local builds).
 ARG VERSION=dev
 ENV PYTHONUNBUFFERED=1 PORT=5000 HALLPASS_VERSION=$VERSION
-LABEL org.opencontainers.image.source="https://github.com/ericdano/hallpass"
+LABEL org.opencontainers.image.source="https://github.com/ericdano/hallpass" \
+      org.opencontainers.image.licenses="MIT"
 EXPOSE 5000
 
 HEALTHCHECK --interval=30s --timeout=10s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health')" || exit 1
