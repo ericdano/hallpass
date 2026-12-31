@@ -5,6 +5,12 @@ something (a new required setting, a manual database step), MINOR for new featur
 Hall Pass updates its own database tables on start, so upgrading is normally: pull the new image
 and restart.
 
+## [1.2.0] - 2026-12-31
+
+- Google Chat: every-pass messages and overdue alerts can go to different spaces. Each school has
+  two webhook boxes in **Setup → Notifications**; paste the same URL in both to keep one space, and
+  leave a box empty to turn that kind off. Settings from 1.1 carry over automatically.
+
 ## [1.1.0] - 2026-12-31
 
 - Google Chat notifications for each school (**Setup → Notifications**). Each school's space gets a

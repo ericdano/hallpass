@@ -299,12 +299,14 @@ Reports work the same; for your own queries use `SELECT … FROM hallpass.v_pass
 Each school can post into its own Google Chat space. To set it up, an admin goes to **Setup → Notifications**:
 
 1. In Google Chat, open the school's space (for example "Lincoln High Hall Passes"). Go to **Apps & integrations → Webhooks → Add webhook**, give it a name such as "Hall Pass", and copy the URL.
-2. In Hall Pass, paste the URL into that school's box. Choose what to send, click **Save**, then **Send a test message**.
+2. In Hall Pass, paste the URL into that school's **Every pass** box, its **Overdue alerts** box, or both. Click **Save**, then **Send a test message**.
+
+Each kind of message can go to its own space. Every-pass messages are busy and work best as a record people scroll back through, for example for the office. Overdue alerts are rare and need someone to act, for example campus supervisors, who can then keep notifications on without the every-pass messages. To use one space for both, paste the same URL in both boxes. An empty box turns that kind off.
 
 | Message | When |
 |---|---|
 | Every pass | A student leaves, either from a kiosk or on a pass a teacher wrote. A pass that needs a teacher's OK is posted once it's approved. Each period gets one thread ("Period 3 · Thu Dec 31"), so the space shows one line per period. |
-| Overdue alert | A pass runs past its time limit. The alert is its own message, not in a thread, and Hall Pass replies to it when the student is back. |
+| Overdue alert | A pass runs past its time limit. The alert is its own message, not in a thread, and Hall Pass replies to it in the overdue space when the student is back. |
 
 Messages show the student's first name and last initial, the destination, the room and teacher, and the time. Each one ends with a link to that school's **Who's out** page (`/out?school=1`), which needs a staff sign-in. Set `PUBLIC_URL` so the link has the right address.
 

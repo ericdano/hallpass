@@ -336,6 +336,7 @@ def init_db():
                           "VALUES(?,'admin',?,'ADMIN_EMAILS')", email, now())
             d.commit()
             print(f"Added first admin(s): {', '.join(ADMIN_EMAILS)}", flush=True)
+        migrate_chat_settings(d)
         secret = os.environ.get("SECRET_KEY") or d.scalar(
             "SELECT value FROM hallpass.settings WHERE name='secret_key'")
         if not secret:
@@ -848,17 +849,31 @@ def chat_base():
     return _chat_base[0]
 
 
+CHAT_KINDS = {"passes": "Every pass", "overdue": "Overdue alerts"}
+CHAT_WHAT = {"passes": "every-pass messages", "overdue": "overdue alerts"}
+
+
 def chat_config(school):
-    """{'url', 'passes', 'overdue'} for a school, or None if it has no Chat webhook."""
-    if not school:
-        return None
-    keys = {f"chat_webhook:{school}": "url", f"chat_passes:{school}": "passes",
-            f"chat_overdue:{school}": "overdue"}
-    vals = {keys[r["name"]]: r["value"] for r in db().all(
-        "SELECT name, value FROM hallpass.settings WHERE name IN (?,?,?)", *keys)}
-    if not vals.get("url"):
-        return None
-    return {"url": vals["url"], "passes": vals.get("passes") != "0", "overdue": vals.get("overdue") != "0"}
+    """{'passes': webhook or None, 'overdue': webhook or None} for a school (each kind can have its
+    own Chat space, or share one)."""
+    out = {k: None for k in CHAT_KINDS}
+    if school:
+        for r in db().all("SELECT name, value FROM hallpass.settings WHERE name IN (?,?)",
+                          *(f"chat_{k}_webhook:{school}" for k in CHAT_KINDS)):
+            out[r["name"].split("_")[1]] = r["value"] or None
+    return out
+
+
+def migrate_chat_settings(d):
+    """1.1 had one webhook per school with on/off switches; 1.2 has a webhook per kind."""
+    for r in d.all("SELECT name, value FROM hallpass.settings WHERE name LIKE 'chat_webhook:%'"):
+        sc = r["name"].split(":", 1)[1]
+        for kind in CHAT_KINDS:
+            if d.scalar("SELECT value FROM hallpass.settings WHERE name=?", f"chat_{kind}:{sc}") != "0":
+                set_setting(f"chat_{kind}_webhook:{sc}", r["value"], d)
+        d.run("DELETE FROM hallpass.settings WHERE name IN (?,?,?)",
+              r["name"], f"chat_passes:{sc}", f"chat_overdue:{sc}")
+    d.commit()
 
 
 def _chat_link(school):
@@ -906,8 +921,8 @@ def _chat_safe(fn):
 def chat_pass_started(pid):
     """Post 'student signed out' into the period's thread in the school's Chat space."""
     p = db().one(CHAT_PASS_SQL, pid)
-    cfg = chat_config(p and p["school"])
-    if not cfg or not cfg["passes"] or p["status"] != "active":
+    url = chat_config(p and p["school"])["passes"]
+    if not url or p["status"] != "active":
         return
     started = datetime.fromtimestamp(p["started_at"])
     key = f"hallpass-{p['school']}-{started:%Y%m%d}-{p['period_code'] or 'none'}"
@@ -925,9 +940,9 @@ def chat_pass_started(pid):
             "AND (p.started_at<? OR (p.started_at=? AND p.id<?))",
             p["school"], p["period_code"] or "", day_start(started.date()), p["started_at"],
             p["started_at"], pid):
-        chat.send(cfg["url"], f"*{label} · {started:%a %b %-d}* · {school_name(p['school'], short=True)} "
+        chat.send(url, f"*{label} · {started:%a %b %-d}* · {school_name(p['school'], short=True)} "
                               f"hall passes{link}", key, event="chat_thread", school=p["school"])
-    chat.send(cfg["url"],
+    chat.send(url,
               f"🚶 *{short_name(p['first_name'], p['last_name'])}* → {p['dest']} · {fmt_time(p['started_at'])}\n"
               f"{_chat_from(p)} · {p['max_minutes']} min limit{link}",
               key, event="pass_started", pass_id=pid, school=p["school"])
@@ -942,10 +957,10 @@ def chat_pass_overdue(pid):
     eventlog.event("pass_overdue", f"pass over its time limit ({mins} of {p['max_minutes']} min)",
                    logging.WARNING, actor="auto", minutes_out=mins, max_minutes=p["max_minutes"],
                    **pass_log_fields(pid))
-    cfg = chat_config(p["school"])
-    if not cfg or not cfg["overdue"]:
+    url = chat_config(p["school"])["overdue"]
+    if not url:
         return
-    chat.send(cfg["url"],
+    chat.send(url,
               f"⚠️ *{short_name(p['first_name'], p['last_name'])}* is overdue: out {mins} min "
               f"(limit {p['max_minutes']}) · {p['dest']}\n{_chat_from(p)} · "
               f"{_period_label(p['school'], p['period_code'])} · left {fmt_time(p['started_at'])}"
@@ -959,8 +974,8 @@ def chat_pass_closed(pid):
     p = db().one(CHAT_PASS_SQL, pid)
     if not p or not p["overdue_alerted"]:
         return
-    cfg = chat_config(p["school"])
-    if not cfg or not cfg["overdue"]:
+    url = chat_config(p["school"])["overdue"]
+    if not url:
         return
     name = short_name(p["first_name"], p["last_name"])
     mins = fmt_mins((p["ended_at"] or now()) - p["started_at"])
@@ -971,7 +986,7 @@ def chat_pass_closed(pid):
         text = f"✅ *{name}* is back after {mins} (checked in at the kiosk)."
     else:
         text = f"✅ *{name}* marked back after {mins} by {_staff_name(by)}."
-    chat.send(cfg["url"], text, f"hallpass-overdue-{pid}", event="pass_back", pass_id=pid, school=p["school"])
+    chat.send(url, text, f"hallpass-overdue-{pid}", event="pass_back", pass_id=pid, school=p["school"])
 
 
 def check_overdue():
@@ -2076,43 +2091,37 @@ def admin_rules():
 def admin_notifications():
     if request.method == "POST":
         f = request.form
-        sc = f.get("school", "")
-        if sc not in schools():
+        sc, kind = f.get("school", ""), f.get("kind", "")
+        if sc not in schools() or kind not in CHAT_KINDS:
             abort(400)
-        name = school_name(sc, short=True)
-        cfg = chat_config(sc)
+        name, what = school_name(sc, short=True), CHAT_WHAT[kind]
+        key = f"chat_{kind}_webhook:{sc}"
+        url = chat_config(sc)[kind]
         if f.get("op") == "save":
-            url = (f.get("webhook") or "").strip()
-            if url and not chat.valid_webhook(url):
+            new = (f.get("webhook") or "").strip()
+            if not chat.valid_webhook(new):
                 flash("That isn't a Google Chat webhook URL. In the Chat space: Apps & integrations → "
                       "Webhooks → Add webhook, then copy the URL it shows.", "error")
                 return redirect(url_for("admin_notifications"))
-            if not url and not cfg:
-                flash(f"Paste the {name} space's webhook URL first.", "error")
-                return redirect(url_for("admin_notifications"))
-            if url:
-                set_setting(f"chat_webhook:{sc}", url)
-            set_setting(f"chat_passes:{sc}", "1" if f.get("passes") else "0")
-            set_setting(f"chat_overdue:{sc}", "1" if f.get("overdue") else "0")
-            audit("chat notifications changed", f"{name}: space {chat.space_of(url or cfg['url'])}, "
-                  f"passes {'on' if f.get('passes') else 'off'}, overdue {'on' if f.get('overdue') else 'off'}")
-            flash(f"Saved {name}.", "ok")
-        elif f.get("op") == "remove" and cfg:
-            db().run("DELETE FROM hallpass.settings WHERE name IN (?,?,?)",
-                     f"chat_webhook:{sc}", f"chat_passes:{sc}", f"chat_overdue:{sc}")
-            audit("chat notifications removed", f"{name}: space {chat.space_of(cfg['url'])}")
-            flash(f"{name} won't get Chat notifications any more.", "ok")
-        elif f.get("op") == "test" and cfg:
-            ok, err = chat.send_now(cfg["url"], f"✅ Hall Pass test for {name}: notifications will show up "
-                                               f"in this space.{_chat_link(sc)}")
-            flash(f"Test message sent to the {name} space." if ok else f"Google Chat said: {err}",
+            set_setting(key, new)
+            audit("chat notifications changed", f"{name} {what}: space {chat.space_of(new)}")
+            flash(f"Saved: {name} {what} go to space {chat.space_of(new)}.", "ok")
+        elif f.get("op") == "remove" and url:
+            db().run("DELETE FROM hallpass.settings WHERE name=?", key)
+            audit("chat notifications removed", f"{name} {what}: space {chat.space_of(url)}")
+            flash(f"{name} {what} are off.", "ok")
+        elif f.get("op") == "test" and url:
+            ok, err = chat.send_now(url, f"✅ Hall Pass test: {name} {what} will show up in this "
+                                         f"space.{_chat_link(sc)}")
+            flash(f"Test message sent to the {name} {what} space." if ok else f"Google Chat said: {err}",
                   "ok" if ok else "error")
         db().commit()
         return redirect(url_for("admin_notifications"))
     rows = []
     for sc, nm in schools().items():
         cfg = chat_config(sc)
-        rows.append({"code": sc, "name": nm, "cfg": cfg, "space": chat.space_of(cfg["url"]) if cfg else ""})
+        rows.append({"code": sc, "name": nm, "kinds": [
+            {"key": k, "label": lbl, "on": bool(cfg[k]), "space": chat.space_of(cfg[k])} for k, lbl in CHAT_KINDS.items()]})
     return render_template("admin_notifications.html", rows=rows, base=chat_base())
 
 

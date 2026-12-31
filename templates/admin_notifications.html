@@ -3,46 +3,47 @@
 {% block body %}
 <div class="card">
   <h2>Google Chat notifications</h2>
-  <p class="small muted">Each school can post into its own Google Chat space:</p>
+  <p class="small muted">Each school can send two kinds of message, to the same Chat space or to two different ones:</p>
   <ul class="small muted">
-    <li><strong>Every pass</strong>: a message when a student leaves, grouped into one thread per period.</li>
-    <li><strong>Overdue alerts</strong>: a separate message when a pass runs past its time limit, with a
-      reply in that thread when the student is back.</li>
+    <li><strong>Every pass</strong>: a message when a student leaves, grouped into one thread per period.
+      This one is busy. It works well as a record people can scroll back through, for example for the office.</li>
+    <li><strong>Overdue alerts</strong>: a separate message when a pass runs past its time limit, with a reply
+      under it when the student is back. These are rare and need someone to act, for example campus supervisors.</li>
   </ul>
   <p class="small muted">Messages show the student's first name and last initial, and end with a link to that
     school's <em>Who's out</em> page, which needs a staff sign-in.
     To get a webhook URL, open the space in Google Chat, then go to <em>Apps &amp; integrations → Webhooks → Add webhook</em>.
-    Anyone who has the URL can post into the space, so keep it private.</p>
+    Anyone who has the URL can post into the space, so keep it private. To use one space for both kinds, paste the same URL in both boxes.</p>
   {% if not base %}<p class="flash error">PUBLIC_URL isn't set, so messages won't include the <em>Who's out</em> link
     until a staff member has opened Hall Pass.</p>{% endif %}
 </div>
 {% for r in rows %}
 <div class="card">
-  <h3>{{ r.name }} <span class="small muted">({{ r.code }})</span>
-    {% if r.cfg %}<span class="small" style="color:var(--good)">on · space {{ r.space }}</span>{% else %}<span class="small muted">off</span>{% endif %}</h3>
-  <form method="post">
+  <h3>{{ r.name }} <span class="small muted">({{ r.code }})</span></h3>
+  {% for k in r.kinds %}
+  <form method="post" class="row" style="align-items:flex-end">
     <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="save">
-    <input type="hidden" name="school" value="{{ r.code }}">
-    <label>Webhook URL{% if r.cfg %} <span class="small muted">(saved; paste a new one only to change it)</span>{% endif %}</label>
-    <input type="url" name="webhook" autocomplete="off" style="width:100%"
-      placeholder="{{ 'https://chat.googleapis.com/v1/spaces/' ~ r.space ~ '/messages?…' if r.cfg else 'https://chat.googleapis.com/v1/spaces/…/messages?key=…&token=…' }}">
-    <label class="check"><input type="checkbox" name="passes" value="1" {{ 'checked' if not r.cfg or r.cfg.passes }}>
-      Every pass (threaded by period)</label>
-    <label class="check"><input type="checkbox" name="overdue" value="1" {{ 'checked' if not r.cfg or r.cfg.overdue }}>
-      Overdue alerts</label>
-    <p><button>Save</button></p>
+    <input type="hidden" name="school" value="{{ r.code }}"><input type="hidden" name="kind" value="{{ k.key }}">
+    <span style="flex:1;min-width:18rem"><label>{{ k.label }} space
+      {% if k.on %}<span class="small" style="color:var(--good)">on · space {{ k.space }}</span>
+      {% else %}<span class="small muted">off</span>{% endif %}</label>
+    <input type="url" name="webhook" autocomplete="off" required style="width:100%"
+      placeholder="{{ 'Saved. Paste a new URL only to change it.' if k.on else 'https://chat.googleapis.com/v1/spaces/…/messages?key=…&token=…' }}"></span>
+    <span><button>Save</button></span>
   </form>
-  {% if r.cfg %}
-  <div class="row">
+  {% if k.on %}
+  <div class="row" style="margin:.3rem 0 1rem">
     <form class="inline" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
       <input type="hidden" name="op" value="test"><input type="hidden" name="school" value="{{ r.code }}">
+      <input type="hidden" name="kind" value="{{ k.key }}">
       <button class="secondary">Send a test message</button></form>
-    <form class="inline" method="post" onsubmit="return confirm('Stop Chat notifications for {{ r.name }}?')">
-      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-      <input type="hidden" name="op" value="remove"><input type="hidden" name="school" value="{{ r.code }}">
-      <button class="link small">remove</button></form>
+    <form class="inline" method="post" onsubmit="return confirm('Turn off {{ k.label|lower }} for {{ r.name }}?')">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="remove">
+      <input type="hidden" name="school" value="{{ r.code }}"><input type="hidden" name="kind" value="{{ k.key }}">
+      <button class="link small">turn off</button></form>
   </div>
   {% endif %}
+  {% endfor %}
 </div>
 {% else %}
 <div class="card"><p class="muted">No schools yet. Run the Aeries sync first.</p></div>
