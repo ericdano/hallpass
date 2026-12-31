@@ -25,6 +25,10 @@ services:
       AERIES_SCHOOLS: "1,2,3,4,6"
       AERIES_SYNC_TIME: "05:00"                # daily sync (24-hour); "" = only by hand
       # AERIES_MST_FILTER: "AND m.SM IN ('Y','S')"   # optional: limit sections to this term
+      # Other districts without a SQL copy of Aeries can use the Aeries API instead (README):
+      # AERIES_SOURCE: "api"
+      # AERIES_API_URL: "https://district.aeries.net/admin"
+      # AERIES_API_CERT: "${AERIES_API_CERT}"   # from .env
       # --- Behind Nginx Proxy Manager ---
       TRUST_PROXY: "1"
       PUBLIC_URL: "https://hallpass.example.org"

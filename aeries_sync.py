@@ -28,6 +28,9 @@ AERIES_SERVER = os.environ.get("AERIES_SERVER", "")
 AERIES_DATABASE = os.environ.get("AERIES_DATABASE", "LocalAeries")
 AERIES_USER = os.environ.get("AERIES_USER", "")
 AERIES_PASSWORD = os.environ.get("AERIES_PASSWORD", "")
+# Where the Aeries data comes from: "sql" (the Aeries tables, default) or "api" (the Aeries REST
+# API, see aeries_api.py: AERIES_API_URL + AERIES_API_CERT).
+AERIES_SOURCE = os.environ.get("AERIES_SOURCE", "sql").strip().lower() or "sql"
 # School codes (STU.SC / MST.SC) to include, comma-separated, e.g. "1,2,3".
 AERIES_SCHOOLS = [s.strip() for s in os.environ.get("AERIES_SCHOOLS", "").split(",") if s.strip()]
 # Extra filter on MST. Default "auto": this semester's sections plus year-long ones
@@ -47,10 +50,17 @@ SYNC_TIME = os.environ.get("AERIES_SYNC_TIME", "05:00").strip()
 
 
 def configured():
+    if AERIES_SOURCE == "api":
+        import aeries_api
+        return bool(aeries_api.configured() and AERIES_SCHOOLS)
     return bool(AERIES_SERVER and AERIES_DATABASE and AERIES_SCHOOLS)
 
 
 def describe():
+    if AERIES_SOURCE == "api":
+        import aeries_api
+        return {**aeries_api.describe(), "schools": ", ".join(AERIES_SCHOOLS) or "(not set)",
+                "mst_filter": "this semester + year-long (Semester)"}
     return {"server": AERIES_SERVER or "(not set)", "database": AERIES_DATABASE or "(not set)",
             "schools": ", ".join(AERIES_SCHOOLS) or "(not set)",
             "mst_filter": mst_filter() or "(none)"}
@@ -390,9 +400,13 @@ def sync(d, verbose=False, data=None):
     `d` is an app.DB. `data` (for tests) replaces the Aeries fetch."""
     if data is None:
         if not configured():
-            raise RuntimeError("Aeries isn't configured: set AERIES_SERVER, AERIES_DATABASE "
-                               "and AERIES_SCHOOLS.")
-        data = fetch_aeries()
+            raise RuntimeError("Aeries isn't configured: set AERIES_SCHOOLS and either AERIES_SERVER + "
+                               "AERIES_DATABASE, or AERIES_SOURCE=api + AERIES_API_URL + AERIES_API_CERT.")
+        if AERIES_SOURCE == "api":
+            import aeries_api
+            data = aeries_api.fetch(AERIES_SCHOOLS)
+        else:
+            data = fetch_aeries()
     say = print if verbose else (lambda *a: None)
     t = int(time.time())
     warnings = []

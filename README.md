@@ -177,6 +177,34 @@ If Aeries returns no students or sections, nothing changes.
 Only this semester's sections are used: `MST.SM` `Y` and `F` from July to December, `Y` and `S` from January to June
 (`AERIES_MST_FILTER`). Several sections in the same room and period (combined classes) show one combined roster.
 
+### Using the Aeries API instead of SQL
+
+For a district without a SQL copy of Aeries, set `AERIES_SOURCE=api`. The same sync then reads the
+Aeries REST API (v5, `aeries_api.py`, GET requests only), and everything else works the same.
+
+| Variable | What it does |
+|---|---|
+| `AERIES_SOURCE` | `sql` (default) or `api` |
+| `AERIES_API_URL` | the district's Aeries address, e.g. `https://district.aeries.net/admin` |
+| `AERIES_API_CERT` | the 32-character API certificate (Aeries: Security → API Security); keep it in `.env`, not in git |
+
+In Aeries, give the certificate **read** access to students, staff, teachers, sections (master schedule),
+student classes, courses, schools, calendar and bell schedules. It reads:
+
+| API | Hall Pass |
+|---|---|
+| `/schools` | school names |
+| `/schools/{sc}/students` (in pages of 1,000) | active students (blank `InactiveStatusCode`), matched on `StudentID` |
+| `/staff`, `SectionStaffMembers` | teachers: staff on a current section, matched on `EmailAddress` (active, `EndDate` not past) |
+| `/schools/{sc}/sections` + `/courses` | classes: `Room`, `Period`, course title; this semester's `Semester` (`Y`+`F` or `Y`+`S`) |
+| `/schools/{sc}/classes` | rosters: classes active today (`DateStarted` / `DateEnded`) |
+| `/schools/{sc}/calendar` + `/BellSchedule` | school days, holidays and bell schedules |
+
+The API's bell schedule has times per date but no schedule names. Days that have the same periods and times
+become one Hall Pass schedule, named after its weekdays: "Regular" (every weekday), "Mon/Fri", "Wed".
+One-off days are named by date: "Special: Dec 16". Like SQL calendar schedules, they're read-only here.
+Busy servers (HTTP 429/5xx) are retried. A refused certificate (401/403) stops the sync and changes nothing.
+
 ## Settings (environment variables)
 
 | Variable | What it does |
