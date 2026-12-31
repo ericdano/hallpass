@@ -199,6 +199,17 @@ def _fetch_calendar(conn, sc):
             "cal_flex": _fetch(conn, CAL_FLEX_SQL, *sc), "cal_times": _fetch(conn, CAL_TIMES_SQL, *sc)}
 
 
+# Day suffixes in a period code ('P1 TT', 'P2 M', 'P0 M-F'): the weekdays (M T W R F) it meets.
+CODE_DAYS = {"M": "M", "T": "T", "W": "W", "TH": "R", "R": "R", "F": "F", "TT": "TR", "TR": "TR",
+             "TTH": "TR", "MW": "MW", "WF": "WF", "MWF": "MWF", "MF": "MF", "M-F": "MTWRF", "M-TH": "MTWR"}
+
+
+def code_days(code):
+    """Weekday letters a period code is limited to ('P1 TT' -> 'TR'), or None if it names no days."""
+    parts = (code or "").upper().split()
+    return CODE_DAYS.get(parts[-1]) if len(parts) > 1 else None
+
+
 def school_year_of(days):
     """'2026-2027' for a list of dates (by the middle one; the year starts in July)."""
     mid = sorted(days)[len(days) // 2]
@@ -224,41 +235,65 @@ def apply_calendar(d, data, school_names, say):
         if not flex:
             warnings.append(f"{name}: no {yr} flex periods in FTF, so its calendar wasn't used")
             continue
-        existing = {r["aeries_key"]: r["id"] for r in d.all(
-            "SELECT id, aeries_key FROM hallpass.bell_schedules WHERE school=? AND aeries_key IS NOT NULL", school)}
-        ids = {}
-        for bs in sorted({r["bs"] for r in days if not r["ho"]}):
-            periods = []
+        existing = {(r["aeries_key"], r["name"]): r["id"] for r in d.all(
+            "SELECT id, name, aeries_key FROM hallpass.bell_schedules WHERE school=? AND aeries_key IS NOT NULL",
+            school)}
+
+        def periods_for(bs):
+            out = []
             for f in flex:
                 t = times.get((bs, f["sq"])) if bs else None
                 start, end = (f["start_min"], f["end_min"]) if t is None else (t["start_min"], t["end_min"])
                 if start is None or end is None or end <= start:
-                    continue                      # 00:00-00:00: this period doesn't meet that day
-                periods.append({"code": f["code"][:10], "label": (f["label"] or f["code"])[:40],
-                                "start_min": start, "end_min": end})
-            title = (titles.get((school, bs)) or ("All periods" if bs == 0 else f"Aeries schedule {bs}"))[:60]
-            sid = existing.get(bs)
+                    continue                  # 00:00-00:00: this period doesn't meet that day
+                out.append({"code": f["code"][:10], "label": (f["label"] or f["code"])[:40],
+                            "start_min": start, "end_min": end})
+            return out
+
+        # A period whose code names its days ('P1 TT', 'P2 M') only meets on those weekdays, so
+        # one Aeries schedule can become several (e.g. 'All periods (Tue/Thu)').
+        variants = {}                         # (bs, codes) -> {"periods", "dates"}
+        for r in days:
+            if r["ho"]:
+                continue
+            letter = "MTWRFSU"[r["day"].weekday()]
+            ps = [p for p in periods_for(r["bs"]) if letter in (code_days(p["code"]) or letter)]
+            v = variants.setdefault((r["bs"], tuple(p["code"] for p in ps)), {"periods": ps, "dates": []})
+            v["dates"].append(r["day"])
+        per_bs = {}
+        for bs, _ in variants:
+            per_bs[bs] = per_bs.get(bs, 0) + 1
+        ids, keep = {}, set()
+        for (bs, codes), v in sorted(variants.items(), key=lambda kv: (kv[0][0], min(kv[1]["dates"]))):
+            title = (titles.get((school, bs)) or ("All periods" if bs == 0 else f"Aeries schedule {bs}"))
+            if per_bs[bs] > 1:
+                wd = sorted({"MTWRFSU"[x.weekday()] for x in v["dates"]}, key="MTWRFSU".index)
+                title = f"{title} ({'/'.join(DAY_LABEL.get(c, c) for c in wd)})"
+            title = title[:60]
+            sid = existing.get((bs, title))
             if sid:
-                d.run("UPDATE hallpass.bell_schedules SET name=?, days=NULL WHERE id=?", title, sid)
+                d.run("UPDATE hallpass.bell_schedules SET days=NULL WHERE id=?", sid)
                 d.run("DELETE FROM hallpass.periods WHERE schedule_id=?", sid)
             else:
                 sid = d.insert("INSERT INTO hallpass.bell_schedules(name,school,aeries_key) OUTPUT INSERTED.id "
                                "VALUES(?,?,?)", title, school, bs)
             d.many("INSERT INTO hallpass.periods(schedule_id,code,label,start_min,end_min) VALUES(?,?,?,?,?)",
-                   [(sid, p["code"], p["label"], p["start_min"], p["end_min"]) for p in periods])
-            ids[bs] = sid
-            warnings += [f"{name} {title}: {w}" for w in check_periods(periods) if "overlap" not in w]
+                   [(sid, p["code"], p["label"], p["start_min"], p["end_min"]) for p in v["periods"]])
+            keep.add(sid)
+            for day in v["dates"]:
+                ids[day] = sid
+            warnings += [f"{name} {title}: {w}" for w in check_periods(v["periods"]) if "overlap" not in w]
         d.run("DELETE FROM hallpass.aeries_days WHERE school=?", school)
         d.many("INSERT INTO hallpass.aeries_days(school,day,schedule_id,note) VALUES(?,?,?,?)",
-               [(school, r["day"], None if r["ho"] else ids.get(r["bs"]), "Holiday" if r["ho"] else None)
+               [(school, r["day"], None if r["ho"] else ids.get(r["day"]), "Holiday" if r["ho"] else None)
                 for r in days])
         # Aeries schedules no longer used (unless a manual calendar entry still points at one).
-        for bs, sid in existing.items():
-            if bs not in ids and not d.scalar("SELECT COUNT(*) FROM hallpass.calendar WHERE schedule_id=?", sid):
+        for sid in set(existing.values()) - keep:
+            if not d.scalar("SELECT COUNT(*) FROM hallpass.calendar WHERE schedule_id=?", sid):
                 d.run("DELETE FROM hallpass.bell_schedules WHERE id=?", sid)
         done.add(school)
         n_school = sum(1 for r in days if not r["ho"])
-        say(f"Calendar for {name} ({yr}): {n_school} school days, {len(ids)} bell schedules.")
+        say(f"Calendar for {name} ({yr}): {n_school} school days, {len(keep)} bell schedules.")
     return done, warnings
 
 
