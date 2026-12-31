@@ -13,6 +13,7 @@ of the sync is shared:
   teachers          GET /api/v5/staff                      (EmailAddress)
   enrollments       GET /api/v5/schools/{sc}/classes        (classes active today)
   schools           GET /api/v5/schools
+  photos            GET /api/v5/schools/{sc}/StudentPictures (paged; newest picture per student)
   calendar          GET /api/v5/schools/{sc}/calendar      (school days, holidays)
                     GET /api/v5/schools/{sc}/BellSchedule  (each date's period times)
 The API doesn't say which named bell schedule a date uses, so dates with the same periods and
@@ -27,6 +28,7 @@ from datetime import date, datetime
 AERIES_API_URL = os.environ.get("AERIES_API_URL", "").strip().rstrip("/")
 AERIES_API_CERT = os.environ.get("AERIES_API_CERT", "").strip()
 PAGE = 1000            # students per request (Student Information supports paging)
+PHOTO_PAGE = 100       # students per StudentPictures request (pictures are ~30 KB each)
 DAY_LABEL = {"M": "Mon", "T": "Tue", "W": "Wed", "R": "Thu", "F": "Fri", "S": "Sat", "U": "Sun"}
 
 
@@ -67,6 +69,61 @@ def _http_get():
             time.sleep(2 ** attempt)
         raise RuntimeError(f"Aeries API {path} failed: {last}")
     return get
+
+
+def _picture_bytes(raw):
+    """RawBinary as bytes: the API serializes it as base64 text (or, in some versions, a byte list)."""
+    import base64
+    if isinstance(raw, str):
+        try:
+            return base64.b64decode(raw, validate=False)
+        except ValueError:
+            return b""
+    if isinstance(raw, list):
+        try:
+            return bytes(raw)
+        except (TypeError, ValueError):
+            return b""
+    return b""
+
+
+def fetch_photos(schools, have, get=None):
+    """Like aeries_sync._sql_photos: (stu_id -> version, iterator of (stu_id, version, bytes)).
+    The dict fills in as the iterator runs. The API sends every picture each time (no way to ask
+    only for changes), but unchanged ones aren't written again. StartingRecord/EndingRecord count
+    students, not pictures, so paging goes by the number of student records at the school."""
+    get = get or _http_get()
+    current = {}
+
+    def pictures():
+        for sc in schools:
+            n, start, active = 0, 1, set()
+            while True:   # how many student records the school has, and which are active
+                page = get(f"/api/v5/schools/{sc}/students",
+                           {"StartingRecord": start, "EndingRecord": start + PAGE - 1}) or []
+                n += len(page)
+                active |= {_s(st.get("StudentID")) for st in page if _active(st)}
+                if len(page) < PAGE:
+                    break
+                start += PAGE
+            for start in range(1, n + 1, PHOTO_PAGE):
+                for rec in get(f"/api/v5/schools/{sc}/StudentPictures",
+                               {"StartingRecord": start, "EndingRecord": start + PHOTO_PAGE - 1}) or []:
+                    sid = _s(rec.get("StudentID"))
+                    if not sid or sid not in active or sid in current:
+                        continue
+                    pics = [p for p in rec.get("Pictures") or [] if p.get("RawBinary")]
+                    if not pics:
+                        continue
+                    p = max(pics, key=lambda p: int(p.get("SchoolYear") or 0))
+                    data = _picture_bytes(p["RawBinary"])
+                    if not data:
+                        continue
+                    version = f"{p.get('SchoolYear')}:{p.get('FileSize') or len(data)}"
+                    current[sid] = version
+                    if have.get(sid) != version:
+                        yield sid, version, data
+    return current, pictures()
 
 
 # --- Parsing helpers ----------------------------------------------------------------------

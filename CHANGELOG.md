@@ -5,6 +5,15 @@ something (a new required setting, a manual database step), MINOR for new featur
 Hall Pass updates its own database tables on start, so upgrading is normally: pull the new image
 and restart.
 
+## [1.3.0] - 2026-12-31
+
+- Student pictures on the kiosk: when a student taps their name or enters their ID, the confirm
+  screen shows their newest Aeries picture. The nightly sync copies pictures from the optional
+  `PIC` table (SQL) or the API's Student Pictures, and only new or changed ones are written. A
+  kiosk only gets pictures of its own room's students, or of a student who just entered their ID
+  there. They can be turned off under Setup → Rules.
+- Database: a new table, `student_photos`, is added automatically on start.
+
 ## [1.2.0] - 2026-12-31
 
 - Google Chat: every-pass messages and overdue alerts can go to different spaces. Each school has

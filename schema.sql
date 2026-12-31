@@ -199,6 +199,18 @@ CREATE TABLE hallpass.students (
 );
 GO
 
+-- Each student's newest picture from Aeries (PIC.RB, unchanged), shown on the kiosk's confirm
+-- screen. version = what it was copied from (year, size, change time), to skip unchanged ones.
+IF OBJECT_ID('hallpass.student_photos') IS NULL
+CREATE TABLE hallpass.student_photos (
+  stu_id       NVARCHAR(20)   NOT NULL PRIMARY KEY,
+  version      NVARCHAR(60)   NOT NULL,
+  content_type NVARCHAR(30)   NOT NULL,
+  photo        VARBINARY(MAX) NOT NULL,
+  updated      BIGINT         NOT NULL
+);
+GO
+
 -- Class sections: a room + period, with teachers and a roster.
 -- room_override_id (set in the admin portal) wins over the Aeries room.
 IF OBJECT_ID('hallpass.sections') IS NULL

@@ -16,6 +16,8 @@ What it changes in Hall Pass:
                        grouped by the weekdays in each period's description (see prefill_schedules)
   * sections         - by school + MST.SE; room overrides set in the admin area are kept
   * section_teachers / enrollments for Aeries sections - replaced each sync
+  * student_photos   - each student's newest picture (Aeries PIC table, or the API's
+                       StudentPictures); only new or changed pictures are copied
 Manual rooms, sections and rosters are never touched.
 """
 import os
@@ -122,6 +124,18 @@ SELECT CAST(f.SC AS varchar(10)) AS school, LTRIM(RTRIM(f.STI)) AS code, f.DE AS
        DATEPART(hour, f.ET) * 60 + DATEPART(minute, f.ET) AS end_min
 FROM FTF f
 WHERE f.DEL = 0 AND f.SQ IN (SELECT m.FSQ FROM MST m WHERE m.DEL = 0 AND {schools} {extra})"""
+
+
+# Student pictures (optional table PIC): each active student's newest picture. Listed first
+# without the image, so only new or changed pictures are downloaded.
+PHOTO_LIST_SQL = f"""
+SELECT CAST(p.ID AS varchar(20)) AS stu_id, p.YR AS yr, p.SZ AS sz, p.DTS AS dts
+FROM PIC p
+WHERE p.DEL = 0 AND p.RB IS NOT NULL
+  AND p.YR = (SELECT MAX(q.YR) FROM PIC q WHERE q.ID = p.ID AND q.DEL = 0 AND q.RB IS NOT NULL)
+  AND p.ID IN (SELECT s.ID FROM STU s WHERE s.DEL = 0 AND s.TG = '' AND {_schools_sql('s.SC')})"""
+PHOTO_DATA_SQL = "SELECT CAST(p.ID AS varchar(20)) AS stu_id, p.RB AS rb FROM PIC p " \
+                 "WHERE p.DEL = 0 AND p.YR = ? AND p.ID IN ({ids})"
 
 
 # Aeries school calendar (optional tables; used when DAY, BSD and FTT are all present):
@@ -394,10 +408,85 @@ def prefill_schedules(d, periods, school_names, say, skip=()):
     return warnings
 
 
+def photo_type(b):
+    """Content type of a picture, from its first bytes (only JPEG and PNG are served)."""
+    if b[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    return None
+
+
+def _sql_photos(have):
+    """(stu_id -> version for every current picture, iterator of (stu_id, version, bytes) to store)."""
+    conn = _aeries_conn()
+    if not _fetch(conn, "SELECT OBJECT_ID('PIC') AS t")[0]["t"]:
+        conn.close()
+        return None, iter(())
+    rows = _fetch(conn, PHOTO_LIST_SQL, *AERIES_SCHOOLS)
+    current = {r["stu_id"]: f"{r['yr']}:{r['sz']}:{r['dts']:%Y%m%d%H%M%S}" if r["dts"] else f"{r['yr']}:{r['sz']}"
+               for r in rows}
+    changed = [r for r in rows if have.get(r["stu_id"]) != current[r["stu_id"]]]
+
+    def pictures():
+        try:
+            by_year = {}
+            for r in changed:
+                by_year.setdefault(r["yr"], []).append(int(r["stu_id"]))
+            for yr, ids in by_year.items():
+                for i in range(0, len(ids), 200):
+                    chunk = ids[i:i + 200]
+                    for r in _fetch(conn, PHOTO_DATA_SQL.format(ids=",".join("?" * len(chunk))), yr, *chunk):
+                        if r["rb"]:
+                            yield r["stu_id"], current[r["stu_id"]], bytes(r["rb"])
+        finally:
+            conn.close()
+    return current, pictures()
+
+
+def sync_photos(d, say=lambda *a: None):
+    """Copy each active student's newest Aeries picture into hallpass.student_photos.
+    Returns a short summary, or None if this Aeries has no pictures."""
+    have = {r["stu_id"]: r["version"] for r in d.all("SELECT stu_id, version FROM hallpass.student_photos")}
+    if AERIES_SOURCE == "api":
+        import aeries_api
+        current, pictures = aeries_api.fetch_photos(AERIES_SCHOOLS, have)
+    else:
+        current, pictures = _sql_photos(have)
+    if current is None:
+        return None
+    t = int(time.time())
+    saved = skipped = 0
+    for stu_id, version, data in pictures:
+        ctype = photo_type(data)
+        if not ctype:
+            skipped += 1
+            continue
+        d.run("DELETE FROM hallpass.student_photos WHERE stu_id=?", stu_id)
+        d.run("INSERT INTO hallpass.student_photos(stu_id,version,content_type,photo,updated) VALUES(?,?,?,?,?)",
+              stu_id, version, ctype, data, t)
+        saved += 1
+        if saved % 200 == 0:
+            d.commit()
+    # An empty list (e.g. PIC being reloaded right now) never wipes the pictures already copied.
+    gone = [(k,) for k in have if k not in current] if current else []
+    d.many("DELETE FROM hallpass.student_photos WHERE stu_id=?", gone)
+    d.commit()
+    stored = d.scalar("SELECT COUNT(*) FROM hallpass.student_photos")
+    if not current:
+        msg = f"no pictures found in Aeries, kept the {stored} already copied"
+    else:
+        msg = f"{stored} photos ({saved} new or changed, {len(gone)} removed" + \
+              (f", {skipped} not JPEG/PNG" if skipped else "") + ")"
+    say("Photos: " + msg)
+    return msg
+
+
 def sync(d, verbose=False, data=None):
     """Apply Aeries data to Hall Pass in one transaction. Returns a one-line summary.
 
     `d` is an app.DB. `data` (for tests) replaces the Aeries fetch."""
+    fetched = data is None
     if data is None:
         if not configured():
             raise RuntimeError("Aeries isn't configured: set AERIES_SCHOOLS and either AERIES_SERVER + "
@@ -549,6 +638,15 @@ def sync(d, verbose=False, data=None):
     for w in warnings:
         say("CHECK: " + w)
     d.commit()
+    photos = None
+    if fetched:   # pictures are optional: a problem here doesn't undo the rest of the sync
+        try:
+            photos = sync_photos(d, say)
+        except Exception as e:   # noqa: BLE001
+            d.rollback()
+            warnings.append(f"photos not updated ({type(e).__name__}: {e})"[:200])
+            say("CHECK: " + warnings[-1])
     return (f"{len(students)} students ({len(new_rows)} new), {len(data['sections'])} sections, "
-            f"{added_rooms} new rooms, {len(pairs)} teacher links, {len(enr)} enrollments."
+            f"{added_rooms} new rooms, {len(pairs)} teacher links, {len(enr)} enrollments"
+            + (f", {photos}" if photos else "") + "."
             + (" Check: " + "; ".join(warnings) if warnings else ""))

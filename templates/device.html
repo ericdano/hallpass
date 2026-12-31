@@ -45,6 +45,7 @@
 <div class="k-modal" id="modal" hidden>
   <div class="k-sheet">
     <button class="k-close" id="closeBtn" aria-label="Cancel">✕</button>
+    <img id="stuPhoto" class="k-photo" alt="" hidden>
     <div id="stepDest" hidden>
       <h2 id="destTitle"></h2>
       <div class="k-dests" id="dests"></div>
@@ -137,7 +138,7 @@ function render() {
     for (const s of state.roster) {
       const b = document.createElement('button');
       b.className = 'k-name'; b.textContent = s.name;
-      b.onclick = () => startFlow({mode: 'start', sid: s.sid, name: s.name.split(' ')[0]});
+      b.onclick = () => startFlow({mode: 'start', sid: s.sid, photo: s.photo, name: s.name.split(' ')[0]});
       $('roster').appendChild(b);
     }
   }
@@ -152,7 +153,7 @@ function render() {
       b.querySelector('strong').textContent = p.name;
       b.querySelector('span').textContent = p.status === 'pending'
         ? p.dest + ' · waiting for teacher' : p.dest + ' · ' + p.minutes + ' min';
-      b.onclick = () => startFlow({mode: 'return', passId: p.pass_id, name: p.name.split(' ')[0]});
+      b.onclick = () => startFlow({mode: 'return', passId: p.pass_id, sid: p.sid, photo: p.photo, name: p.name.split(' ')[0]});
       $('outList').appendChild(b);
     }
   }
@@ -180,6 +181,11 @@ function step(name) {
   show('stepDest', name === 'dest'); show('stepId', name === 'id'); show('stepResult', name === 'result');
   show('stepCam', name === 'cam');
   show('closeBtn', name !== 'result');
+  // The student's picture (from Aeries) while they confirm, so the teacher can see who is leaving.
+  const ph = $('stuPhoto'), want = (name === 'dest' || name === 'id') && flow && flow.sid && flow.photo
+    ? '/device/photo/' + flow.sid + '?v=' + flow.photo : '';
+  if (ph.dataset.src !== want) { ph.dataset.src = want; if (want) ph.src = want; else ph.removeAttribute('src'); }
+  show('stuPhoto', !!want);
   if (name === 'dest') { $('destTitle').textContent = 'Where are you going, ' + flow.name + '?'; renderDests(); }
   if (name === 'id') {
     $('idTitle').textContent = flow.mode === 'lookup' ? 'Enter your student ID'
@@ -238,7 +244,7 @@ async function scanned(stuId, fromModal) {
   const r = await api('/device/scan', {stu_id: stuId});
   if (!r.ok) { if (fromModal) idError(r.error); else result('⚠️', r.error); return; }
   if (r.action === 'returned') { result('👋', 'Welcome back, ' + r.name + '!'); return; }
-  flow = {mode: 'start', sid: r.sid, name: r.name, stuId: stuId};
+  flow = {mode: 'start', sid: r.sid, photo: r.photo, name: r.name, stuId: stuId};
   if (!state.open) { result('⏳', 'Not right now', state.status); return; }
   step('dest');
 }
@@ -253,6 +259,7 @@ $('pad').addEventListener('click', e => {
 });
 $('idInput').addEventListener('keydown', e => { bumpIdle(); if (e.key === 'Enter') { e.preventDefault(); submitId(); } });
 $('closeBtn').onclick = closeFlow;
+$('stuPhoto').onerror = () => show('stuPhoto', false);
 $('otherBtn').onclick = () => startFlow({mode: 'lookup', name: ''});
 
 // Barcode scanners type the ID quickly and press Enter. Catch that on the main screen.

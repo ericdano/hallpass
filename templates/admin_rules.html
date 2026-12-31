@@ -18,6 +18,10 @@
       <p class="small muted">Adds a "Scan my ID card" button on kiosks that have a camera. The barcode is read on the
         device; no picture is sent or saved. Managed Chromebooks need the Hall Pass address in the Admin console's
         <em>Video input allowed URLs</em>; Fully Kiosk needs webcam access turned on.</p>
+      <label class="check"><input type="checkbox" name="kiosk_photos" value="1" {{ 'checked' if settings.kiosk_photos }}>
+        Show the student's picture on the kiosk when they confirm</label>
+      <p class="small muted">Uses each student's newest picture from Aeries, copied by the nightly sync. Kiosks only get
+        pictures of their own room's students, or of a student who just entered their ID there.</p>
       <p><button>Save</button></p>
     </form>
     <p class="small muted">Per-room limits are on <a href="{{ url_for('admin_rooms') }}">Rooms</a>; per-destination limits on

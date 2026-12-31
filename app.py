@@ -143,6 +143,7 @@ SETTING_DEFAULTS = {
     "blackout_start": "10",       # no kiosk passes in the first N minutes of a period
     "blackout_end": "10",         # ...or the last N minutes
     "camera_scan": "0",           # 1 = kiosks offer "scan my ID with the camera"
+    "kiosk_photos": "1",          # 1 = kiosks show the student's Aeries picture on the confirm screen
 }
 
 def _build_id():
@@ -309,6 +310,7 @@ SCHEMA_CHECK = """SELECT CASE WHEN OBJECT_ID('hallpass.v_passes') IS NULL
     OR COL_LENGTH('hallpass.bell_schedules', 'days') IS NULL
     OR COL_LENGTH('hallpass.rooms', 'demo_period') IS NULL
     OR COL_LENGTH('hallpass.passes', 'overdue_alerted') IS NULL
+    OR OBJECT_ID('hallpass.student_photos') IS NULL
     OR OBJECT_ID('hallpass.aeries_days') IS NULL THEN 1 ELSE 0 END"""
 
 
@@ -1303,8 +1305,63 @@ def device():
     return render_template("device.html")
 
 
-def _stu_out(p):
-    return {"pass_id": p["id"], "name": short_name(p["first_name"], p["last_name"]),
+_photo_ok = {}   # device id -> {sid: until}: students who proved their ID there (any room)
+_photo_lock = threading.Lock()
+
+
+def photo_versions(sids):
+    """{sid: short version} for students with an Aeries picture (empty if kiosk photos are off)."""
+    sids = [s for s in sids if s]
+    if not sids or int_setting("kiosk_photos") != 1:
+        return {}
+    out = {}
+    for i in range(0, len(sids), 500):
+        chunk = sids[i:i + 500]
+        for r in db().all(f"SELECT st.sid, ph.version FROM hallpass.students st "
+                          f"JOIN hallpass.student_photos ph ON ph.stu_id=st.stu_id "
+                          f"WHERE st.sid IN ({','.join('?' * len(chunk))})", *chunk):
+            out[r["sid"]] = sha(r["version"])[:10]
+    return out
+
+
+def _allow_photo(dev_id, sid):
+    with _photo_lock:
+        t = now()
+        mine = {k: v for k, v in _photo_ok.get(dev_id, {}).items() if v > t}
+        mine[sid] = t + 300
+        _photo_ok[dev_id] = mine
+
+
+def _kiosk_may_see(dev, sid):
+    """A kiosk sees pictures of its room's students, students out from its room, and students who
+    just proved their ID on it."""
+    if _photo_ok.get(dev["id"], {}).get(sid, 0) > now():
+        return True
+    return bool(db().scalar(
+        "SELECT COUNT(*) FROM hallpass.enrollments e JOIN hallpass.sections s ON s.id=e.section_id "
+        "WHERE e.sid=? AND s.active=1 AND COALESCE(s.room_override_id, s.room_id)=?", sid, dev["room_id"])
+        or db().scalar("SELECT COUNT(*) FROM hallpass.passes WHERE sid=? AND origin_room_id=? "
+                       "AND status IN ('pending','active')", sid, dev["room_id"]))
+
+
+@app.route("/device/photo/<int:sid>")
+def device_photo(sid):
+    dev = current_device()
+    if not dev or not dev["room_id"] or int_setting("kiosk_photos") != 1 or not _kiosk_may_see(dev, sid):
+        abort(404)
+    ph = db().one("SELECT ph.photo, ph.content_type, ph.version FROM hallpass.student_photos ph "
+                  "JOIN hallpass.students st ON st.stu_id=ph.stu_id WHERE st.sid=?", sid)
+    if not ph:
+        abort(404)
+    resp = Response(bytes(ph["photo"]), mimetype=ph["content_type"])
+    resp.headers["Cache-Control"] = "private, max-age=86400"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
+def _stu_out(p, photos=None):
+    return {"pass_id": p["id"], "sid": p["sid"], "photo": (photos or {}).get(p["sid"]),
+            "name": short_name(p["first_name"], p["last_name"]),
             "dest": p["dest"], "status": p["status"], "minutes": p["out_secs"] // 60,
             "overdue": p["overdue"], "since": fmt_time(p["started_at"] or p["requested_at"])}
 
@@ -1335,6 +1392,7 @@ def device_state():
     busy = dest_busy(room["school"])
     teacher = room_teacher(room["id"], [s["id"] for s in secs])
     out = open_passes("p.origin_room_id=?", room["id"])
+    photos = photo_versions([s["sid"] for s in names] + [p["sid"] for p in out])
     return jsonify(
         paired=True, build=BUILD_ID, room=room["name"], teacher=teacher, camera=int_setting("camera_scan") == 1,
         period=c["period"]["label"] if c["period"] else None,
@@ -1344,13 +1402,13 @@ def device_state():
         open=c["open"], status=c["status"],
         needs_approval=bool(room["requires_approval"]),
         room_full=bool(room["max_out"]) and len(out) >= room["max_out"],
-        roster=[{"sid": s["sid"], "name": (short_name(s["first_name"], s["last_name"])
+        roster=[{"sid": s["sid"], "photo": photos.get(s["sid"]), "name": (short_name(s["first_name"], s["last_name"])
                  if counts[short_name(s["first_name"], s["last_name"])] == 1
                  else f"{s['first_name']} {s['last_name']}")} for s in names],
         destinations=[{"id": d["id"], "name": d["name"], "approval": bool(d["needs_approval"]),
                        "full": bool(d["max_out"]) and busy.get(d["id"], 0) >= d["max_out"]}
                       for d in dests],
-        out=[_stu_out(p) for p in out])
+        out=[_stu_out(p, photos) for p in out])
 
 
 def room_teacher(room_id, section_ids):
@@ -1436,7 +1494,9 @@ def device_scan():
         log_event("pass_refused", "pass refused at kiosk", actor=f"kiosk:{dev['id']}", room=dev.get("room_name"),
                   reason="already has a pass open from another room", **eventlog.student_fields(stu))
         return jsonify(ok=False, error=f"{stu['first_name']}, you have a pass open from another room.")
-    return jsonify(ok=True, action="choose", sid=stu["sid"], name=stu["first_name"])
+    _allow_photo(dev["id"], stu["sid"])
+    return jsonify(ok=True, action="choose", sid=stu["sid"], name=stu["first_name"],
+                   photo=photo_versions([stu["sid"]]).get(stu["sid"]))
 
 
 @app.route("/device/pass", methods=["POST"])

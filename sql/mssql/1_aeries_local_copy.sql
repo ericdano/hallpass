@@ -12,6 +12,7 @@
 -- Optional:  LOC             school names (without it schools show as "School <code>")
 --            DAY, BSD, FTT   school calendar + bell schedules (all three, or schedules are
 --                            guessed from FTF period times and set up by hand)
+--            PIC             student pictures for the kiosk confirm screen (~30 KB each)
 
 CREATE DATABASE LocalAeries;
 GO
@@ -129,6 +130,20 @@ CREATE TABLE dbo.FTT (
   DEL bit      NOT NULL
 );
 CREATE INDEX ix_ftt ON dbo.FTT (FSQ);
+GO
+
+-- Optional: student pictures, one row per student per school year (Hall Pass uses the newest).
+-- Aeries' PIC also has TH, SM, MD, LG, XL (smaller copies); Hall Pass doesn't need them.
+CREATE TABLE dbo.PIC (
+  ID  int            NOT NULL,     -- STU.ID
+  YR  smallint       NOT NULL,     -- school year
+  RB  varbinary(max) NULL,         -- the picture (JPEG)
+  XT  varchar(255)   NOT NULL,     -- file extension
+  SZ  int            NOT NULL,     -- size in bytes
+  DEL bit            NOT NULL,
+  DTS datetime       NULL          -- last changed
+);
+CREATE INDEX ix_pic ON dbo.PIC (ID, YR);
 GO
 
 -- Example nightly refresh of one table from a linked server pointing at your Aeries database

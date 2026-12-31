@@ -172,6 +172,14 @@ if nothing is read in 10 seconds the kiosk goes back to the main screen and the 
 The kiosk header shows the room and teacher ("Room 104 – Jane Smith"): the teacher of the class meeting now, or the
 teacher with the most classes in the room between periods.
 
+### Student pictures on the kiosk
+
+When a student taps their name (or enters their ID), the kiosk shows their newest Aeries picture next to the confirm
+step, so the teacher can see at a glance who's leaving. The nightly sync copies the pictures into Hall Pass's database
+(from the `PIC` table, or the API's Student Pictures), unchanged. A kiosk only gets pictures of its own room's
+students, students out from its room, and a student who just entered their ID on it. Pictures never go to Google Chat
+or the log server. Turn them off under **Setup → Rules**.
+
 ### Demo room (testing a kiosk any time)
 
 On **Setup → Rooms**, open a room and pick a period under **Demo**. That room's kiosk then always acts as that
@@ -193,6 +201,7 @@ students. Set it back to *off* when you're done.
 | `FTF` alone | first bell schedules for a school that has none, if the calendar tables aren't there |
 | `MST.RM` | rooms, one per distinct room number per school, named "Room &lt;RM&gt;" |
 | `SEC` (`DEL=0`) | rosters |
+| `PIC` (optional) | each active student's newest picture (`PIC.RB`, highest `YR`), shown on the kiosk confirm screen |
 
 On every run it **keeps** room names you changed, room overrides on classes, and everything you added by hand.
 Students and Aeries teachers who are gone are deactivated (not deleted, so pass history stays).
@@ -242,6 +251,7 @@ Either way the Aeries sync runs every night at `AERIES_SYNC_TIME`, and the rest 
 | `DAY` | optional\* | `SC, DT, HO, BS, DEL` | school days and holidays, and each day's bell schedule |
 | `BSD` | optional\* | `SC, KY, TI, DEL` | bell schedule names |
 | `FTT` | optional\* | `SQ, KY, FSQ, ST, ET, DEL` | period times on each bell schedule |
+| `PIC` | optional | `ID, YR, RB, SZ, DTS, DEL` | student pictures for the kiosk confirm screen (about 30 KB each; Hall Pass copies only each student's newest, and only when it changes) |
 
 \* `DAY`, `BSD` and `FTT` go together. With all three, bell schedules and the school calendar come from Aeries.
 Without them, Hall Pass makes first bell schedules from the `FTF` times, and admins set up the calendar by hand.
@@ -277,6 +287,7 @@ For a district without a SQL copy of Aeries. [`docker-compose.postgres.yml`](doc
 | Courses | `/courses` | course titles |
 | School calendar | `/schools/{sc}/calendar` | school days and holidays |
 | Bell schedules | `/schools/{sc}/BellSchedule` | period times, by date |
+| Student Pictures (optional) | `/schools/{sc}/StudentPictures` (pages of 100 students) | each student's newest picture, for the kiosk confirm screen. Without this access the rest of the sync still works. The API sends every picture each night (about 30 KB each); only changed ones are saved |
 
 Only this semester's sections are used (`Semester` `Y`+`F` from July, `Y`+`S` from January). Busy servers (HTTP 429/5xx)
 are retried. A refused certificate (401/403) stops the sync and changes nothing.

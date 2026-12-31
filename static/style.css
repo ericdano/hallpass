@@ -151,6 +151,9 @@ body.kiosk button { font: inherit; color: inherit; cursor: pointer; }
 .k-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: .6rem; max-width: 420px; margin: 0 auto; }
 .k-pad button { background: #26355a; border: 0; border-radius: 12px; font-size: 2rem; font-weight: 700; padding: .9rem 0; }
 .k-pad button.go { background: #1f8a4c; }
+.k-photo { display: block; width: 150px; height: 188px; object-fit: cover; margin: 0 auto 1rem;
+  border-radius: 14px; border: 3px solid rgba(255,255,255,.25); background: #26355a; }
+.k-photo[hidden] { display: none; }
 .k-result { padding: 1.5rem 0; }
 .k-big { font-size: 5rem; line-height: 1; }
 .k-resulttitle { font-size: 2.4rem; font-weight: 800; margin: 1rem 0 .5rem; }
