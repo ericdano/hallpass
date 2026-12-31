@@ -33,7 +33,12 @@ the container like the district's other apps. Nothing secret lives in this folde
 Hall Pass never connects to hosted production Aeries (`*.aeries.net`); the sync refuses to. Any of these can be overridden with
 an environment variable in `.env` (see `.env.example`).
 
-Reports: query the view `hallpass.v_passes` (Pacific times, minutes out):
+Reports: **Passes** (admin) filters by dates, school, room and destination and downloads the result as **CSV**
+or **PDF**. The PDF has a summary (totals, minutes out, passes over the time limit, by destination, top rooms,
+students with the most passes) and then the passes, up to 3,000 (the CSV has them all). Each student's page has a
+**PDF (this school year)** link for their own pass history.
+
+For your own reports, query the view `hallpass.v_passes` (Pacific times, minutes out):
 
 ```sql
 SELECT last_name, first_name, from_room, destination, out_local, back_local, minutes

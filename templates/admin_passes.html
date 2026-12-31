@@ -9,10 +9,16 @@
       {% for r in rooms %}<option value="{{ r.id }}" {{ 'selected' if request.args.get('room')|int == r.id }}>{{ room_label(r) }}</option>{% endfor %}</select></span>
     <span><label>Destination</label><select name="dest"><option value="">All</option>
       {% for d in dests %}<option value="{{ d.id }}" {{ 'selected' if request.args.get('dest')|int == d.id }}>{{ d.name }}</option>{% endfor %}</select></span>
+    <span><label>School</label><select name="school"><option value="">All</option>
+      {% for code in schools_list %}<option value="{{ code }}" {{ 'selected' if request.args.get('school') == code }}>{{ school_name(code, true) }}</option>{% endfor %}</select></span>
+    {% if stu %}<input type="hidden" name="sid" value="{{ stu.sid }}">{% endif %}
     <span><button>Show</button></span>
     <span><a class="btn secondary" href="{{ url_for('admin_passes_csv', **request.args) }}">Download CSV</a></span>
+    <span><a class="btn secondary" href="{{ url_for('admin_passes_pdf', **request.args) }}">Download PDF</a></span>
   </form>
 </div>
+{% if stu %}<p>Showing only <strong>{{ stu.last_name }}, {{ stu.first_name }}</strong> ({{ stu.stu_id }}) ·
+  <a href="{{ url_for('admin_passes', **all_args) }}">show everyone</a></p>{% endif %}
 <div class="card">
   <h2>{{ passes|length }} pass{{ 'es' if passes|length != 1 }}{% if passes|length == 1000 %} (first 1000; use CSV for all){% endif %}</h2>
   <table class="small">

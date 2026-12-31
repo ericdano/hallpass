@@ -1763,7 +1763,8 @@ def admin_student(sid):
         "SELECT s.*, r.name AS room FROM hallpass.enrollments e JOIN hallpass.sections s ON s.id=e.section_id "
         "LEFT JOIN hallpass.rooms r ON r.id=COALESCE(s.room_override_id, s.room_id) "
         "WHERE e.sid=? AND s.active=1 ORDER BY s.period_code", sid)
-    return render_template("admin_student.html", stu=stu, passes=passes, schedule=schedule)
+    return render_template("admin_student.html", stu=stu, passes=passes, schedule=schedule,
+                           year_start=school_year_start(), today=date.today())
 
 
 @app.route("/admin/sections", methods=["GET", "POST"])
@@ -1892,7 +1893,19 @@ def _pass_filters():
     if request.args.get("dest", type=int):
         sql += " AND p.destination_id=?"
         args.append(request.args.get("dest", type=int))
+    if request.args.get("school"):
+        sql += " AND COALESCE(r.school, st.school)=?"
+        args.append(request.args["school"])
+    if request.args.get("sid", type=int):
+        sql += " AND p.sid=?"
+        args.append(request.args.get("sid", type=int))
     return d1, d2, sql, args
+
+
+def school_year_start(d=None):
+    """July 1 of the current school year."""
+    d = d or date.today()
+    return date(d.year if d.month >= 7 else d.year - 1, 7, 1)
 
 
 PASS_COLS = ("SELECT p.*, st.stu_id, st.first_name, st.last_name, st.grade, d.name AS dest, "
@@ -1906,7 +1919,47 @@ def admin_passes():
     passes = db().all("SELECT TOP 1000" + PASS_COLS[6:] + sql + " ORDER BY p.requested_at DESC", *args)
     rooms = db().all("SELECT * FROM hallpass.rooms ORDER BY school, name")
     dests = db().all("SELECT * FROM hallpass.destinations ORDER BY name")
-    return render_template("admin_passes.html", passes=passes, d1=d1, d2=d2, rooms=rooms, dests=dests)
+    stu = db().one("SELECT * FROM hallpass.students WHERE sid=?", request.args.get("sid", type=int)) \
+        if request.args.get("sid", type=int) else None
+    return render_template("admin_passes.html", passes=passes, d1=d1, d2=d2, rooms=rooms, dests=dests,
+                           schools_list=list(schools()), stu=stu,
+                           all_args={k: v for k, v in request.args.items() if k != "sid"})
+
+
+@app.route("/admin/passes.pdf")
+@admin_required
+def admin_passes_pdf():
+    import reports
+    d1, d2, sql, args = _pass_filters()
+    rows = db().all(PASS_COLS + sql + " ORDER BY p.requested_at", *args)
+    filters = [("Dates", f"{d1:%b %-d, %Y}" + (f" – {d2:%b %-d, %Y}" if d2 != d1 else ""))]
+    title = "Hall pass report"
+    stu = None
+    if request.args.get("sid", type=int):
+        stu = db().one("SELECT * FROM hallpass.students WHERE sid=?", request.args.get("sid", type=int))
+        if stu:
+            title = f"Hall passes: {stu['first_name']} {stu['last_name']}"
+            filters.append(("Student", f"{stu['last_name']}, {stu['first_name']} · ID {stu['stu_id']}"
+                            + (f" · grade {stu['grade']}" if stu["grade"] else "")
+                            + (f" · {school_name(stu['school'])}" if stu["school"] else "")))
+    if request.args.get("school"):
+        filters.append(("School", school_name(request.args["school"])))
+    if request.args.get("room", type=int):
+        r = db().one("SELECT * FROM hallpass.rooms WHERE id=?", request.args.get("room", type=int))
+        if r:
+            filters.append(("Room", room_label(r)))
+    if request.args.get("dest", type=int):
+        filters.append(("Destination", db().scalar("SELECT name FROM hallpass.destinations WHERE id=?",
+                                                   request.args.get("dest", type=int)) or "?"))
+    pdf = reports.passes_pdf(
+        ORG_NAME, title, filters, rows,
+        lambda p: room_label({"name": p["room"], "school": p["room_school"]}) if p["room"] else "",
+        generated_by=g.me["email"], student=bool(stu))
+    audit("passes PDF", f"{d1} to {d2}" + (f" (student {stu['stu_id']})" if stu else ""))
+    db().commit()
+    name = f"passes-{stu['stu_id']}-" if stu else "passes-"
+    return Response(pdf, mimetype="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="{name}{d1}-to-{d2}.pdf"'})
 
 
 @app.route("/admin/passes.csv")

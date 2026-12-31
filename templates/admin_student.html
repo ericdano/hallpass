@@ -13,7 +13,9 @@
     </table>
   </div>
   <div class="card">
-    <h2>Passes ({{ passes|length }})</h2>
+    <div class="spread"><h2>Passes ({{ passes|length }})</h2>
+      <span class="small"><a href="{{ url_for('admin_passes_pdf', sid=stu.sid, **{'from': year_start.isoformat(), 'to': today.isoformat()}) }}">PDF (this school year)</a> ·
+        <a href="{{ url_for('admin_passes', sid=stu.sid, **{'from': year_start.isoformat(), 'to': today.isoformat()}) }}">all passes</a></span></div>
     <table class="small">
       <tr><th>When</th><th>From</th><th>To</th><th>Time out</th><th>Status</th></tr>
       {% for p in passes %}

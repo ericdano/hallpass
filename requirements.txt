@@ -5,3 +5,4 @@ pyodbc==5.5.0
 authlib==1.9.12
 requests==2.34.2
 google-auth==2.63.7
+reportlab==5.1.3
