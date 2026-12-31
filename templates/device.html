@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Hall Pass</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="kiosk">
+
+<!-- Not paired yet -->
+<section id="pairView" class="k-pair" hidden>
+  <div>
+    <h1>Set up this screen</h1>
+    <p class="k-muted">An admin scans this code with their phone and picks the room,<br>
+       or enters the code under <strong>Setup → Kiosk devices</strong>.</p>
+    <div class="k-code" id="pairCode">······</div>
+  </div>
+  <div class="k-qr" id="pairQr"></div>
+</section>
+
+<!-- Paired: the room screen -->
+<section id="roomView" class="k-room" hidden>
+  <header class="k-head">
+    <div><div class="k-roomname" id="roomName"></div><div class="k-muted" id="periodLine"></div></div>
+    <div class="k-clock" id="clock"></div>
+  </header>
+  <div class="k-body">
+    <div class="k-main">
+      <div class="k-banner" id="banner" hidden></div>
+      <div class="k-hint" id="hint">Tap your name to get a pass</div>
+      <div class="k-roster" id="roster"></div>
+      <button class="k-other" id="otherBtn">Not on the list? Enter or scan your student ID</button>
+    </div>
+    <aside class="k-side">
+      <h2>Out now</h2>
+      <div id="outList"></div>
+      <p class="k-muted k-small">Back? Tap your name here, or scan your ID card.</p>
+    </aside>
+  </div>
+</section>
+
+<!-- Steps: destination, ID, result -->
+<div class="k-modal" id="modal" hidden>
+  <div class="k-sheet">
+    <button class="k-close" id="closeBtn" aria-label="Cancel">✕</button>
+    <div id="stepDest" hidden>
+      <h2 id="destTitle"></h2>
+      <div class="k-dests" id="dests"></div>
+    </div>
+    <div id="stepId" hidden>
+      <h2 id="idTitle">Enter your student ID</h2>
+      <p class="k-muted" id="idSub">Type it below or scan your ID card.</p>
+      <input id="idInput" class="k-idinput" inputmode="none" autocomplete="off" autocorrect="off"
+             spellcheck="false" maxlength="20">
+      <div class="k-error" id="idError"></div>
+      <div class="k-pad" id="pad">
+        <button>1</button><button>2</button><button>3</button>
+        <button>4</button><button>5</button><button>6</button>
+        <button>7</button><button>8</button><button>9</button>
+        <button data-k="del">⌫</button><button>0</button><button data-k="go" class="go">Go</button>
+      </div>
+    </div>
+    <div id="stepResult" class="k-result" hidden>
+      <div class="k-big" id="resultIcon"></div>
+      <div class="k-resulttitle" id="resultTitle"></div>
+      <div class="k-muted" id="resultSub"></div>
+    </div>
+  </div>
+</div>
+
+<div class="k-offline" id="offline">Can't reach the server — retrying…</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let state = null, lastRoster = '', lastOut = '', lastDests = '';
+// The current flow: {mode: 'start'|'return'|'lookup', sid, name, passId, destId, stuId}
+let flow = null, idleTimer = null, scanBuf = '', scanAt = 0;
+
+function show(el, on) { $(el).hidden = !on; }
+
+async function api(path, body) {
+  const r = await fetch(path, {method: body ? 'POST' : 'GET', credentials: 'same-origin',
+    headers: body ? {'Content-Type': 'application/json', 'X-Hallpass': '1'} : {},
+    body: body ? JSON.stringify(body) : undefined});
+  if (r.status === 403) { location.reload(); throw new Error('not a device'); }
+  return r.json();
+}
+
+async function poll() {
+  try {
+    const s = await api('/device/state');
+    $('offline').style.display = 'none';
+    if (state && state.paired !== s.paired) { location.reload(); return; }
+    state = s;
+    render();
+  } catch (e) {
+    $('offline').style.display = 'block';
+  }
+}
+
+function render() {
+  show('pairView', !state.paired); show('roomView', state.paired);
+  if (!state.paired) {
+    $('pairCode').textContent = state.code;
+    if ($('pairQr').dataset.code !== state.code) {
+      $('pairQr').innerHTML = state.svg; $('pairQr').dataset.code = state.code;
+    }
+    return;
+  }
+  $('roomName').textContent = state.room;
+  $('periodLine').textContent = state.period
+    ? state.period + (state.course ? ' · ' + state.course : '') + ' · ends ' + state.period_ends
+    : '';
+  const closed = !state.open ? state.status : (state.room_full ? 'The room limit is reached. Wait for someone to come back.' : '');
+  $('banner').textContent = closed; show('banner', !!closed);
+  $('hint').textContent = state.roster.length ? 'Tap your name to get a pass'
+                                              : 'Scan your ID card or enter your student ID';
+  const rk = JSON.stringify(state.roster);
+  if (rk !== lastRoster) {
+    lastRoster = rk;
+    $('roster').innerHTML = '';
+    for (const s of state.roster) {
+      const b = document.createElement('button');
+      b.className = 'k-name'; b.textContent = s.name;
+      b.onclick = () => startFlow({mode: 'start', sid: s.sid, name: s.name.split(' ')[0]});
+      $('roster').appendChild(b);
+    }
+  }
+  const ok = JSON.stringify(state.out);
+  if (ok !== lastOut) {
+    lastOut = ok;
+    $('outList').innerHTML = state.out.length ? '' : '<p class="k-muted">Nobody</p>';
+    for (const p of state.out) {
+      const b = document.createElement('button');
+      b.className = 'k-out ' + (p.status === 'pending' ? 'pending' : p.overdue ? 'overdue' : '');
+      b.innerHTML = '<strong></strong><span></span>';
+      b.querySelector('strong').textContent = p.name;
+      b.querySelector('span').textContent = p.status === 'pending'
+        ? p.dest + ' · waiting for teacher' : p.dest + ' · ' + p.minutes + ' min';
+      b.onclick = () => startFlow({mode: 'return', passId: p.pass_id, name: p.name.split(' ')[0]});
+      $('outList').appendChild(b);
+    }
+  }
+  const dk = JSON.stringify(state.destinations);
+  if (dk !== lastDests) { lastDests = dk; if (flow && !$('stepDest').hidden) renderDests(); }
+}
+
+function renderDests() {
+  $('dests').innerHTML = '';
+  for (const d of state.destinations) {
+    const b = document.createElement('button');
+    b.className = 'k-dest'; b.disabled = d.full;
+    b.innerHTML = '<strong></strong><span></span>';
+    b.querySelector('strong').textContent = d.name;
+    b.querySelector('span').textContent = d.full ? 'Full right now'
+      : (d.approval || state.needs_approval) ? 'Teacher approves' : '';
+    b.onclick = () => { flow.destId = d.id; flow.destName = d.name;
+      if (flow.stuId) submitPass(); else step('id'); };
+    $('dests').appendChild(b);
+  }
+}
+
+function step(name) {
+  show('modal', true);
+  show('stepDest', name === 'dest'); show('stepId', name === 'id'); show('stepResult', name === 'result');
+  show('closeBtn', name !== 'result');
+  if (name === 'dest') { $('destTitle').textContent = 'Where are you going, ' + flow.name + '?'; renderDests(); }
+  if (name === 'id') {
+    $('idTitle').textContent = flow.mode === 'lookup' ? 'Enter your student ID'
+      : (flow.mode === 'return' ? 'Welcome back, ' : 'Confirm it\'s you, ') + flow.name;
+    $('idSub').textContent = 'Type your student ID or scan your ID card.';
+    $('idInput').value = ''; $('idError').textContent = '';
+    setTimeout(() => $('idInput').focus(), 50);
+  }
+  bumpIdle();
+}
+
+function startFlow(f) {
+  if (f.mode === 'start' && !state.open) { result('⏳', 'Not right now', state.status); return; }
+  flow = f;
+  step(f.mode === 'start' ? 'dest' : 'id');
+}
+
+function closeFlow() { flow = null; show('modal', false); clearTimeout(idleTimer); }
+function bumpIdle() { clearTimeout(idleTimer); idleTimer = setTimeout(closeFlow, 30000); }
+
+function result(icon, title, sub, ms) {
+  if (!flow) flow = {mode: 'result'};
+  $('resultIcon').textContent = icon; $('resultTitle').textContent = title; $('resultSub').textContent = sub || '';
+  step('result');
+  clearTimeout(idleTimer); idleTimer = setTimeout(closeFlow, ms || 3500);
+  poll();
+}
+
+async function submitId() {
+  const stuId = $('idInput').value.trim();
+  if (!stuId) return;
+  if (flow.mode === 'return') {
+    const r = await api('/device/return', {pass_id: flow.passId, stu_id: stuId});
+    if (r.ok) result('👋', 'Welcome back, ' + r.name + '!');
+    else if (r.retry_id) idError(r.error); else result('⚠️', r.error);
+  } else if (flow.mode === 'lookup') {
+    await scanned(stuId, true);
+  } else {
+    flow.stuId = stuId;
+    await submitPass();
+  }
+}
+
+async function submitPass() {
+  const r = await api('/device/pass', {sid: flow.sid, stu_id: flow.stuId, destination_id: flow.destId});
+  if (r.ok && r.status === 'pending') result('⏳', 'Asked your teacher', r.dest + ' — wait for the OK. Your pass starts when it\'s approved.', 5000);
+  else if (r.ok) result('✅', 'Go ahead, ' + r.name, r.dest + ' · back within ' + r.minutes + ' minutes', 4500);
+  else if (r.retry_id && !$('stepId').hidden) { flow.stuId = null; idError(r.error); }
+  else result('⚠️', 'No pass', r.error, 5000);
+}
+
+function idError(msg) { $('idError').textContent = msg; $('idInput').value = ''; $('idInput').focus(); bumpIdle(); }
+
+// A student ID typed on the "not on the list" screen, or scanned on the main screen.
+async function scanned(stuId, fromModal) {
+  const r = await api('/device/scan', {stu_id: stuId});
+  if (!r.ok) { if (fromModal) idError(r.error); else result('⚠️', r.error); return; }
+  if (r.action === 'returned') { result('👋', 'Welcome back, ' + r.name + '!'); return; }
+  flow = {mode: 'start', sid: r.sid, name: r.name, stuId: stuId};
+  if (!state.open) { result('⏳', 'Not right now', state.status); return; }
+  step('dest');
+}
+
+$('pad').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const inp = $('idInput');
+  if (b.dataset.k === 'del') inp.value = inp.value.slice(0, -1);
+  else if (b.dataset.k === 'go') submitId();
+  else if (inp.value.length < 20) inp.value += b.textContent;
+  inp.focus(); bumpIdle();
+});
+$('idInput').addEventListener('keydown', e => { bumpIdle(); if (e.key === 'Enter') { e.preventDefault(); submitId(); } });
+$('closeBtn').onclick = closeFlow;
+$('otherBtn').onclick = () => startFlow({mode: 'lookup', name: ''});
+
+// Barcode scanners type the ID quickly and press Enter. Catch that on the main screen.
+document.addEventListener('keydown', e => {
+  if (!$('modal').hidden || !state || !state.paired) return;
+  const t = Date.now();
+  if (t - scanAt > 300) scanBuf = '';
+  scanAt = t;
+  if (e.key === 'Enter') { if (scanBuf.length >= 4) scanned(scanBuf, false); scanBuf = ''; }
+  else if (e.key.length === 1) scanBuf += e.key;
+});
+
+function tick() {
+  $('clock').textContent = new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+}
+tick(); setInterval(tick, 1000);
+poll(); setInterval(poll, 4000);
+// Reload every few hours to pick up updates and keep memory fresh (not mid-flow).
+setInterval(() => { if (!flow) location.reload(); }, 4 * 3600 * 1000);
+</script>
+</body>
+</html>

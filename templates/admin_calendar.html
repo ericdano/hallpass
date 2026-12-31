@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Calendar{% endblock %}
+{% block body %}
+{% if school_list %}
+<div class="tabs">
+  {% for code, name in school_list.items() %}
+  <a href="{{ url_for('admin_calendar', school=code) }}" class="{{ 'on' if school == code }}">{{ name|replace(' High School', '') }}</a>
+  {% endfor %}
+</div>
+{% endif %}
+<div class="grid">
+  <div class="card">
+    <h2>{{ school_name(school) or 'Calendar' }}: next six weeks</h2>
+    <table class="cal">
+      <tr>{% for n in day_names %}<th>{{ n }}</th>{% endfor %}</tr>
+      {% for week in weeks %}<tr>
+        {% for d in week %}<td class="{{ 'today' if d.day == today }} {{ 'special' if d.special }} {{ 'off' if not d.school }} {{ 'unset' if d.unset }}">
+          <div class="small muted">{{ d.day.strftime('%b %-d') }}</div>
+          <div class="small">{{ d.label }}</div>{% if d.note %}<div class="small muted">{{ d.note }}</div>{% endif %}</td>{% endfor %}
+      </tr>{% endfor %}
+    </table>
+    <p class="small muted">Yellow = calendar entry. Red = a school day with no bell schedule (kiosks closed):
+       set the weekday defaults on <a href="{{ url_for('admin_schedules', school=school or '') }}">Bell schedules</a>.</p>
+    {% if later %}<h3>Later</h3><ul class="small">{% for r in later %}
+      <li>{{ r.day.strftime('%a %b %-d, %Y') }}: {{ names.get(r.schedule_id, 'No school') if r.schedule_id else 'No school' }}{% if r.note %} ({{ r.note }}){% endif %}{% if not r.school %} <span class="muted">· all schools</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
+  </div>
+  <div class="card">
+    <h2>Change days</h2>
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="school" value="{{ school or '' }}">
+      <label>From</label><input type="date" name="from" required>
+      <label>To (optional, for a range)</label><input type="date" name="to">
+      <label>Schedule</label>
+      <select name="schedule" id="schedSel">
+        <option value="none">No school</option>
+        <optgroup label="Bell schedule" id="ownNames">
+          {% for n in own_names %}<option value="name:{{ n }}">{{ n }}</option>{% endfor %}
+        </optgroup>
+        <option value="normal">Back to normal (weekday default)</option>
+      </select>
+      {% if school_list|length > 1 %}
+      <label class="check"><input type="checkbox" name="all_schools" value="1" id="allChk"> Apply to all schools</label>
+      <p class="small muted">For all schools, a bell schedule is matched <em>by name</em> at each school (e.g. every school's “Minimum day”).</p>
+      {% endif %}
+      <label>Note</label><input name="note" maxlength="100" placeholder="Winter break">
+      <p><button>Save</button></p>
+    </form>
+  </div>
+</div>
+<script>
+// With "all schools" ticked, offer every schedule name used at any school.
+const own = {{ own_names|tojson }}, every = {{ all_names|tojson }};
+const chk = document.getElementById('allChk'), grp = document.getElementById('ownNames');
+function fill() {
+  const names = chk && chk.checked ? every : own;
+  grp.innerHTML = '';
+  for (const n of names) { const o = document.createElement('option'); o.value = 'name:' + n; o.textContent = n; grp.appendChild(o); }
+}
+if (chk) chk.addEventListener('change', fill);
+</script>
+{% endblock %}

@@ -1,0 +1,40 @@
+services:
+  hallpass:
+    build: .
+    container_name: hallpass
+    restart: unless-stopped
+    # No published port: Nginx Proxy Manager reaches it on proxy-network
+    # at  http://hallpass:5000
+    networks:
+      - proxy-network
+    env_file:
+      - path: .env                  # optional overrides (copy .env.example to .env)
+        required: false
+    volumes:
+      # Shared district settings: SQL logins and the Google client come from here.
+      - /path/to/settings.json:/config/settings.json:ro
+      # Service account for the Google Directory (org-unit check at sign-in), as in teacherportal.
+      - /path/to/service-account.json:/config/service-account.json:ro
+    environment:
+      # --- Hall Pass database: "Hallpass" on sqlserver (server + login from settings.json) ---
+      MSSQL_DATABASE: "Hallpass"
+      MSSQL_ENCRYPT: "yes"
+      MSSQL_TRUST_SERVER_CERTIFICATE: "yes"   # "no" if the SQL Server has a trusted certificate
+      # --- Aeries SIS, read-only (server, database and login from settings.json) ---
+      AERIES_DATABASE: "LocalAeries"            # local copy of Aeries on sqlserver (not hosted Aeries)
+      AERIES_SCHOOLS: "1,2,3,4,6"
+      AERIES_SYNC_TIME: "05:00"                # daily sync (24-hour); "" = only by hand
+      # AERIES_MST_FILTER: "AND m.SM IN ('Y','S')"   # optional: limit sections to this term
+      # --- Behind Nginx Proxy Manager ---
+      TRUST_PROXY: "1"
+      PUBLIC_URL: "https://hallpass.example.org"
+      # --- Staff sign-in (Google client from settings.json) ---
+      ADMIN_EMAILS: "admin@example.org"   # first admin; used only while there are none
+      STAFF_DOMAIN: "yourdistrict.org"   # only accounts from this Google domain may sign in
+      # --- App ---
+      TZ: America/Los_Angeles
+      ORG_NAME: "Hall Pass"
+
+networks:
+  proxy-network:
+    external: true

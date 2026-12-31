@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Rules{% endblock %}
+{% block body %}
+<div class="grid">
+  <div class="card">
+    <h2>Kiosk rules</h2>
+    <p class="small muted">These apply to passes students start on a kiosk. Passes a teacher writes skip them.</p>
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="settings">
+      <label>Passes per student per day (0 = no limit)</label>
+      <input type="number" name="max_passes_per_day" min="0" max="50" value="{{ settings.max_passes_per_day }}">
+      <label>No passes in the first … minutes of a period</label>
+      <input type="number" name="blackout_start" min="0" max="60" value="{{ settings.blackout_start }}">
+      <label>No passes in the last … minutes of a period</label>
+      <input type="number" name="blackout_end" min="0" max="60" value="{{ settings.blackout_end }}">
+      <p><button>Save</button></p>
+    </form>
+    <p class="small muted">Per-room limits are on <a href="{{ url_for('admin_rooms') }}">Rooms</a>; per-destination limits on
+       <a href="{{ url_for('admin_destinations') }}">Destinations</a>.</p>
+  </div>
+  <div class="card">
+    <h2>Can't be out together</h2>
+    <p class="small muted">Neither student can start a pass while the other is out. Teachers see a warning and can override.</p>
+    <table>
+      {% for p in pairs %}
+      <tr><td>{{ p.a_first }} {{ p.a_last }} <span class="small muted">{{ p.a_id }}</span></td>
+          <td>{{ p.b_first }} {{ p.b_last }} <span class="small muted">{{ p.b_id }}</span></td>
+          <td class="small muted">{{ p.note or '' }}</td>
+          <td class="num"><form class="inline" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="op" value="no_meet_remove"><input type="hidden" name="a" value="{{ p.sid_a }}">
+            <input type="hidden" name="b" value="{{ p.sid_b }}"><button class="link small">remove</button></form></td></tr>
+      {% else %}<tr><td class="muted">None.</td></tr>{% endfor %}
+    </table>
+    <form method="post" class="row">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="no_meet_add">
+      <span><label>Student ID</label><input name="a" style="width:8rem" required></span>
+      <span><label>Student ID</label><input name="b" style="width:8rem" required></span>
+      <span><label>Note</label><input name="note" maxlength="200"></span>
+      <span><button>Add</button></span>
+    </form>
+  </div>
+</div>
+{% endblock %}

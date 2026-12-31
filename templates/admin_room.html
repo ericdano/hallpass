@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}{{ room.name }}{% endblock %}
+{% block body %}
+<p><a href="{{ url_for('admin_rooms') }}">← Rooms</a></p>
+<div class="card">
+  <h2>{{ room.name }}</h2>
+  <p class="small muted">Aeries room {{ room.aeries_rm or '—' }} · max {{ room.max_out or 'unlimited' }} out at once ·
+     {{ 'every pass needs a teacher OK' if room.requires_approval else 'kiosk passes start right away (unless the destination needs an OK)' }}</p>
+  <h3>Classes in this room</h3>
+  <table>
+    <tr><th>Period</th><th>Course</th><th>Teacher(s)</th><th>Students</th><th></th></tr>
+    {% for s in sections %}
+    <tr><td>{{ s.period_code }}</td><td>{{ s.course or '' }}</td><td>{{ s.teachers or '—' }}</td><td>{{ s.students }}</td>
+        <td class="small">{% if s.room_override_id %}<span class="pill warn">moved here</span>{% endif %}
+          <a href="{{ url_for('admin_section', sec_id=s.id) }}">open</a></td></tr>
+    {% else %}<tr><td class="muted" colspan="5">No classes.</td></tr>{% endfor %}
+  </table>
+  <h3>Kiosks</h3>
+  <ul>{% for d in devices %}<li>Device {{ d.id }} · last seen {{ d.last_seen|dt if d.last_seen else 'never' }}</li>
+      {% else %}<li class="muted">None. Open <code>/device</code> on a screen and pair it.</li>{% endfor %}</ul>
+</div>
+{% endblock %}

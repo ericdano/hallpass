@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Rooms{% endblock %}
+{% block body %}
+{% if school_list %}
+<div class="tabs">
+  {% for code, name in school_list.items() %}
+  <a href="{{ url_for('admin_rooms', school=code, show=request.args.get('show', '')) }}" class="{{ 'on' if school == code }}">{{ name|replace(' High School', '') }}</a>
+  {% endfor %}
+  <a href="{{ url_for('admin_rooms', school='none', show=request.args.get('show', '')) }}" class="{{ 'on' if school == 'none' }}">Other rooms</a>
+  <a href="{{ url_for('admin_rooms', school='', show=request.args.get('show', '')) }}" class="{{ 'on' if school == '' }}">All</a>
+</div>
+{% endif %}
+<div class="card">
+  <div class="spread"><h2>Rooms{% if school and school != 'none' %} · {{ school_name(school) }}{% endif %} <span class="small muted">({{ rooms|length }})</span></h2>
+    <a class="small" href="{{ url_for('admin_rooms', show='' if show_all else 'all', school=school) }}">{{ 'Hide inactive' if show_all else 'Show inactive' }}</a></div>
+  <p class="small muted">Rooms from Aeries are created from <code>MST.RM</code> by the sync. Renaming one here is safe: the sync matches on the Aeries room number.
+     <strong>Max out</strong> = students out at once from this room (0 = no limit).</p>
+  <table>
+    <tr><th>Name</th><th>Aeries room</th><th>Classes</th><th>Kiosks</th><th>Max out</th><th>Teacher OK for every pass</th><th>Active</th><th></th></tr>
+    {% for r in rooms %}
+    {% set f = 'room' ~ r.id %}
+    <tr>
+      <td><input form="{{ f }}" name="name" value="{{ r.name }}" maxlength="60" style="width:11rem"> <a class="small" href="{{ url_for('admin_room', rid=r.id) }}">open</a></td>
+      <td class="muted">{{ r.aeries_rm or '—' }}{% if r.school and school == '' %} <span class="small">· {{ school_name(r.school, true) }}</span>{% endif %}</td>
+      <td>{{ r.sections }}</td>
+      <td>{% if r.devices %}<span class="pill in">{{ r.devices }}</span>{% else %}<span class="muted">0</span>{% endif %}</td>
+      <td><input form="{{ f }}" name="max_out" type="number" min="0" max="50" value="{{ r.max_out }}" style="width:4.5rem"></td>
+      <td><input form="{{ f }}" type="checkbox" name="requires_approval" value="1" {{ 'checked' if r.requires_approval }}></td>
+      <td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if r.active }}></td>
+      <td><form id="{{ f }}" method="post">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="save">
+        <input type="hidden" name="room_id" value="{{ r.id }}"><button class="secondary">Save</button></form></td>
+    </tr>
+    {% else %}<tr><td class="muted" colspan="8">No rooms yet. Run the Aeries sync, or add them below.</td></tr>{% endfor %}
+  </table>
+</div>
+<div class="card" style="max-width:520px">
+  <h2>Add a room</h2>
+  <p class="small muted">For spaces without classes in Aeries (library, counseling, front office), or if you're not using the sync.</p>
+  <form method="post" action="{{ url_for('admin_rooms', school=school) }}">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="add">
+    <label>Name</label><input name="name" maxlength="60" placeholder="Library">
+    <label>School</label><select name="school"><option value="">— none —</option>
+      {% for code, name in school_list.items() %}<option value="{{ code }}" {{ 'selected' if code == school }}>{{ name }}</option>{% endfor %}</select>
+    <p><button>Add room</button></p>
+  </form>
+</div>
+{% endblock %}

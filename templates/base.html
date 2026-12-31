@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Hall Pass{% endblock %} · {{ org_name }}</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="topbar"><div class="inner">
+  <span class="brand">{{ org_name }}</span>
+  {% if session.staff_email %}
+  {% set p = request.path %}
+  {% if not is_viewer %}<a href="{{ url_for('staff_home') }}" class="{{ 'on' if p == '/staff' }}">My room</a>{% endif %}
+  <a href="{{ url_for('whos_out') }}" class="{{ 'on' if p == '/out' }}">Who's out</a>
+  {% if is_admin %}
+  <a href="{{ url_for('admin_home') }}" class="{{ 'on' if p == '/admin' }}">Overview</a>
+  <a href="{{ url_for('admin_passes') }}" class="{{ 'on' if 'passes' in p }}">Passes</a>
+  <span class="menu"><a href="{{ url_for('admin_rooms') }}" class="{{ 'on' if p.startswith('/admin/') and 'passes' not in p }}">Setup ▾</a>
+    <span class="drop">
+      <a href="{{ url_for('admin_rooms') }}">Rooms</a>
+      <a href="{{ url_for('admin_devices') }}">Kiosk devices</a>
+      <a href="{{ url_for('admin_schedules') }}">Bell schedules</a>
+      <a href="{{ url_for('admin_calendar') }}">Calendar</a>
+      <a href="{{ url_for('admin_destinations') }}">Destinations</a>
+      <a href="{{ url_for('admin_rules') }}">Rules</a>
+      <a href="{{ url_for('admin_sections') }}">Classes</a>
+      <a href="{{ url_for('admin_students') }}">Students</a>
+      <a href="{{ url_for('admin_staff') }}">Staff</a>
+      <a href="{{ url_for('admin_sync') }}">Aeries sync</a>
+      <a href="{{ url_for('admin_log') }}">Log</a>
+    </span></span>
+  {% endif %}
+  <span class="small muted" title="{{ session.staff_email }}">{{ session.staff_name }}</span>
+  <form class="inline" method="post" action="{{ url_for('logout') }}">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <button class="link">Sign out</button>
+  </form>
+  {% endif %}
+</div></header>
+<main>
+  {% for cat, msg in get_flashed_messages(with_categories=true) %}
+    <div class="flash {{ cat }}">{{ msg }}</div>
+  {% endfor %}
+  {% block body %}{% endblock %}
+</main>
+{% block scripts %}{% endblock %}
+</body>
+</html>

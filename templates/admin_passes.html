@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Passes{% endblock %}
+{% block body %}
+<div class="card">
+  <form method="get" class="row">
+    <span><label>From</label><input type="date" name="from" value="{{ d1 }}"></span>
+    <span><label>To</label><input type="date" name="to" value="{{ d2 }}"></span>
+    <span><label>Room</label><select name="room"><option value="">All</option>
+      {% for r in rooms %}<option value="{{ r.id }}" {{ 'selected' if request.args.get('room')|int == r.id }}>{{ room_label(r) }}</option>{% endfor %}</select></span>
+    <span><label>Destination</label><select name="dest"><option value="">All</option>
+      {% for d in dests %}<option value="{{ d.id }}" {{ 'selected' if request.args.get('dest')|int == d.id }}>{{ d.name }}</option>{% endfor %}</select></span>
+    <span><button>Show</button></span>
+    <span><a class="btn secondary" href="{{ url_for('admin_passes_csv', **request.args) }}">Download CSV</a></span>
+  </form>
+</div>
+<div class="card">
+  <h2>{{ passes|length }} pass{{ 'es' if passes|length != 1 }}{% if passes|length == 1000 %} (first 1000; use CSV for all){% endif %}</h2>
+  <table class="small">
+    <tr><th>When</th><th>Student</th><th>From</th><th>Pd</th><th>To</th><th>Out</th><th>Status</th><th>By</th></tr>
+    {% for p in passes %}
+    <tr><td class="nowrap">{{ p.requested_at|dt }}</td>
+        <td><a href="{{ url_for('admin_student', sid=p.sid) }}">{{ p.last_name }}, {{ p.first_name }}</a></td>
+        <td>{{ room_label({'name': p.room, 'school': p.room_school}) if p.room else '' }}</td><td>{{ p.period_code or '' }}</td><td>{{ p.dest }}</td>
+        <td>{{ (p.ended_at - p.started_at)|mins if p.ended_at and p.started_at else '' }}</td>
+        <td>{{ p.status }}{% if p.ended_by == 'auto' %} <span class="pill warn">auto</span>{% endif %}</td>
+        <td class="muted">{{ 'kiosk' if p.created_by.startswith('kiosk:') else p.created_by.split('@')[0] }}{% if p.approved_by and p.approved_by != p.created_by %} · OK {{ p.approved_by.split('@')[0] }}{% endif %}</td></tr>
+    {% else %}<tr><td class="muted">No passes.</td></tr>{% endfor %}
+  </table>
+</div>
+{% endblock %}

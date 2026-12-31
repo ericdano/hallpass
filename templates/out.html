@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Who's out{% endblock %}
+{% block body %}
+<div class="card">
+  <div class="spread">
+    <h2>Who's out right now: {{ total }}</h2>
+    <span class="small muted noprint">Updates every 10 seconds · <a href="#" onclick="print();return false">Print</a></span>
+  </div>
+  <p class="small muted">As of {{ generated|dt }}{% if school %} · {{ school_name(school) }}{% endif %}</p>
+  <p class="noprint small">Show: <a href="{{ url_for('whos_out', school='') }}" class="{{ 'strong' if not school }}">all schools</a>
+    {% for code in schools_list %} · <a href="{{ url_for('whos_out', school=code) }}" class="{{ 'strong' if school == code }}">{{ school_name(code, true) }}</a>{% endfor %}</p>
+  {% for dest, rows in groups|dictsort %}
+  <h3>{{ dest }} ({{ rows|length }})</h3>
+  <table>
+    <tr><th>Student</th><th>Grade</th><th>From</th><th>Out since</th><th>Status</th></tr>
+    {% for p in rows %}
+    <tr class="{{ 'overdue' if p.overdue }}"><td>{{ p.last_name }}, {{ p.first_name }} <span class="small muted">{{ p.stu_id }}</span></td>
+        <td>{{ p.grade or '' }}</td><td>{{ room_label({'name': p.room, 'school': p.school}) if p.room else school_name(p.school, true) or '—' }}</td>
+        <td>{{ (p.started_at or p.requested_at)|t }} ({{ p.out_secs|mins }})</td>
+        <td>{% if p.status == 'pending' %}<span class="pill warn">waiting for OK</span>{% elif p.overdue %}<span class="pill bad">overdue</span>{% else %}<span class="pill in">out</span>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">Every student is in class.</p>{% endfor %}
+</div>
+{% endblock %}
+{% block scripts %}<script>setTimeout(() => location.reload(), 10000);</script>{% endblock %}

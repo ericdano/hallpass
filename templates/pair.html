@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Pair a kiosk{% endblock %}
+{% block body %}
+<div class="card" style="max-width:520px">
+  <h2>Pair kiosk <code>{{ code }}</code></h2>
+  <p class="muted small">Device: {{ dev.label or 'unknown browser' }}</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>Which room does this screen live in?</label>
+    <input id="roomFilter" placeholder="Type to filter…" autocomplete="off" style="width:100%">
+    <select name="room_id" id="roomSel" size="12" style="width:100%;margin-top:.4rem" required>
+      {% for sch, group in groups.items() %}
+      <optgroup label="{{ school_name(sch) or 'Other rooms' }}">
+        {% for r in group %}<option value="{{ r.id }}" data-s="{{ school_name(sch, true) }}">{{ r.name }}</option>{% endfor %}
+      </optgroup>{% endfor %}
+    </select>
+    <p><button>Pair to this room</button></p>
+  </form>
+  <p class="small muted">Room missing? Add it on the <a href="{{ url_for('admin_rooms') }}">Rooms</a> page, then scan the code again.</p>
+</div>
+<script>
+const f = document.getElementById('roomFilter'), s = document.getElementById('roomSel');
+f.addEventListener('input', () => { const q = f.value.toLowerCase();
+  for (const o of s.options) o.hidden = !(o.text + ' ' + o.dataset.s).toLowerCase().includes(q); });
+</script>
+{% endblock %}

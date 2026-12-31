@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Classes{% endblock %}
+{% block body %}
+{% if school_list %}
+<div class="tabs">
+  {% for code, name in school_list.items() %}
+  <a href="{{ url_for('admin_sections', school=code) }}" class="{{ 'on' if school == code and not room_id }}">{{ name|replace(' High School', '') }}</a>
+  {% endfor %}
+</div>
+{% endif %}
+<div class="card">
+  <div class="spread"><h2>Classes{% if school %} · {{ school_name(school) }}{% endif %} <span class="small muted">({{ sections|length }})</span></h2>
+    <form method="get"><input type="hidden" name="school" value="{{ school }}"><select name="room" onchange="this.form.submit()"><option value="">All rooms</option>
+      {% for r in rooms %}<option value="{{ r.id }}" {{ 'selected' if r.id == room_id }}>{{ r.name }}</option>{% endfor %}</select></form></div>
+  <p class="small muted">Classes from Aeries update with each sync. You can move one to a different room here; that override survives the sync.</p>
+  <table>
+    <tr><th>Room</th><th>Period</th><th>Course</th><th>Teacher(s)</th><th>Students</th><th>Source</th><th></th></tr>
+    {% for s in sections %}
+    <tr><td>{{ s.override_room or s.room or '—' }}{% if s.override_room %} <span class="pill warn" title="Aeries says {{ s.room }}">moved</span>{% endif %}</td>
+        <td>{{ s.period_code }}</td><td>{{ s.course or '' }}</td><td class="small">{{ s.teachers or '—' }}</td>
+        <td>{{ s.students }}</td><td class="small muted">{{ s.source }}{% if s.aeries_se %} #{{ s.aeries_se }}{% endif %}</td>
+        <td><a href="{{ url_for('admin_section', sec_id=s.id) }}">open</a></td></tr>
+    {% else %}<tr><td class="muted" colspan="7">No classes.</td></tr>{% endfor %}
+  </table>
+</div>
+<div class="card" style="max-width:520px">
+  <h2>Add a class by hand</h2>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="add">
+    <label>Room</label><select name="room_id" required>{% for r in rooms %}<option value="{{ r.id }}" {{ 'selected' if r.id == room_id }}>{{ r.name }}</option>{% endfor %}</select>
+    <label>Period code</label><input name="period_code" maxlength="10" style="width:5rem" required>
+    <label>Course name</label><input name="course" maxlength="100">
+    <p><button>Add, then set teachers and students</button></p>
+  </form>
+</div>
+{% endblock %}

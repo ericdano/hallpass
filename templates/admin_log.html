@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Log{% endblock %}
+{% block body %}
+<div class="card">
+  <h2>Log <span class="small muted">(last 500)</span></h2>
+  <table class="small">
+    {% for r in rows %}<tr><td class="nowrap">{{ r.at|dt }}</td><td>{{ r.action }}</td><td>{{ r.detail or '' }}</td><td class="muted">{{ r.actor or '' }}</td></tr>
+    {% else %}<tr><td class="muted">Nothing yet.</td></tr>{% endfor %}
+  </table>
+</div>
+{% endblock %}

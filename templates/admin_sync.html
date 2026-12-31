@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Aeries sync{% endblock %}
+{% block body %}
+<div class="grid">
+  <div class="card">
+    <h2>Aeries sync</h2>
+    {% if configured %}
+    <p>Pulls students, teachers, classes (with room and period) and rosters from Aeries.
+       {% if sync_time %}Runs every day at <strong>{{ sync_time }}</strong>.{% else %}Runs only when you click Sync now.{% endif %}</p>
+    <p>Last run: {% if info.sync_status == 'running' %}<span class="pill warn">running</span> since {{ info.sync_started|dt }}
+       {% elif info.sync_status %}<span class="pill {{ 'in' if info.sync_status == 'ok' else 'bad' }}">{{ info.sync_status }}</span> {{ info.sync_finished|dt }}
+       {% else %}never{% endif %}</p>
+    {% if info.sync_result %}<p class="small {{ 'bad' if info.sync_status == 'failed' }}">{{ info.sync_result }}</p>{% endif %}
+    <form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><button {{ 'disabled' if info.sync_status == 'running' }}>Sync now</button></form>
+    {% else %}
+    <p class="notice">Aeries isn't configured. Set <code>AERIES_SERVER</code>, <code>AERIES_DATABASE</code>,
+       <code>AERIES_SCHOOLS</code> (and <code>AERIES_USER</code> / <code>AERIES_PASSWORD</code>) — see the README.
+       Until then, add rooms, classes and students by hand.</p>
+    {% endif %}
+  </div>
+  <div class="card">
+    <h2>Settings</h2>
+    <table class="small">
+      <tr><td>Server</td><td><code>{{ cfg.server }}</code></td></tr>
+      <tr><td>Database</td><td><code>{{ cfg.database }}</code></td></tr>
+      <tr><td>Schools</td><td><code>{{ cfg.schools }}</code></td></tr>
+      <tr><td>Extra MST filter</td><td><code>{{ cfg.mst_filter }}</code></td></tr>
+    </table>
+    <p class="small muted">The sync never changes Aeries. In Hall Pass it keeps room names you've changed, room overrides,
+       and everything you added by hand.</p>
+  </div>
+</div>
+{% if info.sync_status == 'running' %}<script>setTimeout(() => location.reload(), 5000);</script>{% endif %}
+{% endblock %}

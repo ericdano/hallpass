@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}My room{% endblock %}
+{% block body %}
+<div class="nowline">
+  {% if clock %}{% if clock.school %}<span class="muted">{{ school_name(clock.school, true) }}:</span> {% endif %}
+  {% if clock.period %}<strong>{{ clock.period.label }}</strong> · ends {{ clock.period.end_min|hhmm }}
+  {% else %}<strong>{{ clock.status }}</strong>{% endif %}{% endif %}
+  {% if sections %} · {% for s in sections %}{{ s.course or 'Class' }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}
+  {% if clock and clock.period and not clock.open %}<span class="pill warn">kiosk closed: {{ clock.status }}</span>{% endif %}
+</div>
+<div class="grid">
+  <div id="live">{% include "_staff_live.html" %}</div>
+  <div>
+    <div class="card">
+      <h2>Write a pass</h2>
+      <form method="post" action="{{ url_for('staff_pass_new') }}">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        {% if students %}
+        <label>Student (this period)</label>
+        <select name="sid"><option value="">— pick —</option>
+          {% for s in students %}<option value="{{ s.sid }}">{{ s.last_name }}, {{ s.first_name }}</option>{% endfor %}
+        </select>
+        <div class="small muted">or enter a student ID instead:</div>
+        {% else %}<label>Student ID</label>{% endif %}
+        <input name="stu_id" placeholder="Student ID" autocomplete="off">
+        <label>Destination</label>
+        <select name="destination_id" required>
+          {% for d in dests %}<option value="{{ d.id }}">{{ d.name }} ({{ d.max_minutes }} min)</option>{% endfor %}
+        </select>
+        {% if rooms %}
+        <label>From room</label>
+        <select name="room_id"><option value="">—</option>
+          {% for r in rooms %}<option value="{{ r.id }}" {{ 'selected' if r.id == current_room }}>{{ room_label(r) }}</option>{% endfor %}
+        </select>{% endif %}
+        <label>Note (optional)</label><input name="note" maxlength="300" style="width:100%">
+        <label class="check"><input type="checkbox" name="force" value="1"> Override (no-meet warning)</label>
+        <p><button>Start pass</button></p>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Earlier today</h2>
+      {% if today %}
+      <table class="small">
+        {% for p in today %}
+        <tr><td>{{ p.first_name }} {{ p.last_name[:1] }}.</td><td>{{ p.dest }}</td>
+            <td class="nowrap">{{ (p.started_at or p.requested_at)|t }}</td>
+            <td>{% if p.status == 'ended' %}{{ (p.ended_at - p.started_at)|mins }}{% else %}<span class="pill out">{{ p.status }}</span>{% endif %}</td></tr>
+        {% endfor %}
+      </table>
+      {% else %}<p class="muted">No passes yet today.</p>{% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+// Keep approvals and "out now" fresh without reloading the form.
+setInterval(async () => {
+  try {
+    const r = await fetch('{{ url_for("staff_live") }}', {credentials: 'same-origin'});
+    if (r.ok && r.redirected === false) document.getElementById('live').innerHTML = await r.text();
+  } catch (e) {}
+}, 5000);
+</script>
+{% endblock %}

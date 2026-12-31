@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Destinations{% endblock %}
+{% block body %}
+<div class="card">
+  <h2>Destinations</h2>
+  <p class="small muted"><strong>Teacher OK</strong>: kiosk requests wait for a teacher to approve.
+     <strong>Max out</strong>: students there at once, school-wide (0 = no limit).
+     <strong>Minutes</strong>: a pass is overdue after this. <strong>Order</strong>: lower shows first.</p>
+  <table>
+    <tr><th>Name</th><th>Teacher OK</th><th>Max out</th><th>Minutes</th><th>Order</th><th>Active</th><th></th></tr>
+    {% for d in dests %}{% set f = 'dest' ~ d.id %}
+    <tr>
+      <td><input form="{{ f }}" name="name" value="{{ d.name }}" maxlength="60"></td>
+      <td><input form="{{ f }}" type="checkbox" name="needs_approval" value="1" {{ 'checked' if d.needs_approval }}></td>
+      <td><input form="{{ f }}" type="number" name="max_out" min="0" value="{{ d.max_out }}" style="width:4.5rem"></td>
+      <td><input form="{{ f }}" type="number" name="max_minutes" min="1" max="240" value="{{ d.max_minutes }}" style="width:4.5rem"></td>
+      <td><input form="{{ f }}" type="number" name="sort" value="{{ d.sort }}" style="width:4rem"></td>
+      <td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if d.active }}></td>
+      <td><form id="{{ f }}" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="op" value="save"><input type="hidden" name="dest_id" value="{{ d.id }}">
+        <button class="secondary">Save</button></form></td>
+    </tr>
+    {% endfor %}
+    <tr>
+      <td><input form="newdest" name="name" maxlength="60" placeholder="New destination"></td>
+      <td><input form="newdest" type="checkbox" name="needs_approval" value="1"></td>
+      <td><input form="newdest" type="number" name="max_out" min="0" value="0" style="width:4.5rem"></td>
+      <td><input form="newdest" type="number" name="max_minutes" min="1" max="240" value="10" style="width:4.5rem"></td>
+      <td><input form="newdest" type="number" name="sort" value="{{ dests|length + 1 }}" style="width:4rem"></td>
+      <td></td>
+      <td><form id="newdest" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="op" value="add"><button>Add</button></form></td>
+    </tr>
+  </table>
+</div>
+{% endblock %}

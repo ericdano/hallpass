@@ -1,0 +1,187 @@
+# Hall Pass
+
+Each classroom has a screen (a Chromebook, an Android tablet, or a Raspberry Pi with a monitor) that shows
+the roster of the class meeting in that room right now. A student:
+
+1. **taps their name**,
+2. **picks where they're going** (restroom, nurse, office…),
+3. **confirms with their student ID**, either typed on the on-screen keypad or scanned from their ID card.
+
+The pass starts right away, or waits for a teacher's OK if the destination or room requires one. When the student is back,
+they tap their name under **Out now** (and enter their ID again) or just scan their ID card.
+
+Teachers sign in with Google on their phone or laptop to approve requests, write passes, and mark students back.
+Admins see **Who's out** school-wide (useful for drills and lockdowns), pass history, and reports.
+
+Rooms, classes, rosters and teachers come from **Aeries** (nightly sync). Anything Aeries doesn't have, such as the library,
+counseling, or a corrected room, is added in the admin area.
+
+## Where the data lives
+
+Hall Pass has **its own SQL Server database**, `Hallpass` on sqlserver, with every table in the `hallpass` schema.
+It reads the hosted Aeries database (`yourdistrict.aeries.net`) and never writes to it.
+
+**Logins and the Google client come from the shared `/path/to/settings.json`**, mounted read-only into
+the container like the district's other apps. Nothing secret lives in this folder. Keys used:
+
+| Setting | settings.json key |
+|---|---|
+| Hall Pass database server / login | `LocalAERIES_DBServer`, `LocalAERIES_Username`, `LocalAERIES_Password` |
+| Aeries data | the same server and login, database `LocalAeries` (the local copy of the Aeries tables) |
+| Google sign-in | `GoogleClientID`, `GoogleClientSecret` (the client teacherportal and AECheckin use) |
+
+Hall Pass never connects to hosted production Aeries (`*.aeries.net`); the sync refuses to. Any of these can be overridden with
+an environment variable in `.env` (see `.env.example`).
+
+Reports: query the view `hallpass.v_passes` (Pacific times, minutes out):
+
+```sql
+SELECT last_name, first_name, from_room, destination, out_local, back_local, minutes
+FROM HallPass.hallpass.v_passes
+WHERE out_local >= '2027-01-01' ORDER BY out_local;
+```
+
+Requires SQL Server **2017 or newer**.
+
+The kiosk for a room uses **that room's school's** bell schedule and calendar.
+
+### Database login
+
+The app uses the existing `hallpass_app` login on the `Hallpass` database and creates (and later upgrades) its tables
+on start. That login needs to be able to create tables in `Hallpass` (e.g. `db_owner` on that database). For a tighter
+setup, a DBA runs `schema.sql` once, gives the login only `SELECT, INSERT, UPDATE, DELETE ON SCHEMA::hallpass`, and sets
+`AUTO_CREATE_SCHEMA=0`; after an upgrade, re-run `schema.sql`.
+
+## Run it (Docker)
+
+```bash
+# docker-compose.yml: AERIES_SCHOOLS (1,2,3,4,6), ADMIN_EMAILS, PUBLIC_URL
+docker compose run --rm hallpass python app.py check-db      # tests the connection, creates/upgrades tables
+docker compose run --rm hallpass python app.py sync-aeries   # first Aeries import (prints what it did)
+docker compose up -d --build
+```
+
+The container (`hallpass`) joins `proxy-network` like the other apps on this server. In Nginx Proxy Manager, add a proxy host
+`hallpass.<domain>` → `http` / `hallpass` / `5000`, request an SSL certificate, and turn on **Force SSL**.
+Don't put an access list or auth proxy in front of it: kiosks reach `/device` without signing in.
+
+### Staff sign-in (Google)
+
+1. In **Google Cloud Console → APIs & Services → Credentials** (project ), open the OAuth client
+   that teacherportal and AECheckin use and add the redirect URI `https://hallpass.example.org/auth/callback`.
+2. The client ID and secret are read from settings.json. The first admin is `ADMIN_EMAILS` in `docker-compose.yml`.
+3. `STAFF_DOMAIN` (`yourdistrict.org`) blocks accounts from other domains.
+4. Like teacherportal, each sign-in is checked against the Google directory: the account must sit in one of the
+   org units in `AllowedOUs` (`/Staff`, `/Admin`, or anything below them) and must not be suspended or archived.
+   The lookup uses the teacherportal service account (`ServiceAccountFile`, mounted read-only) acting as `AdminEmail`.
+   Students' accounts are refused even if one ends up on the staff list. If Google can't be reached,
+   admins can still sign in and everyone else gets "try again in a minute". Every refusal is written to **Setup → Log**.
+
+To sign in, a person must be on the staff list (teachers come from Aeries, admins are added by hand) **and** be in an allowed org unit.
+
+**Teachers** are added automatically by the Aeries sync, so they can sign in right away and see their own rooms.
+**Admins** (and office staff who should see every pass) are set on **Setup → Staff**. From the command line:
+```bash
+docker compose exec hallpass python app.py add-admin someone@yourdistrict.org
+docker compose exec hallpass python app.py list-admins
+```
+
+## First-time setup
+
+1. **Aeries sync** (Setup → Aeries sync): creates the schools, rooms (`MST.RM`), classes with their period, teachers, rosters,
+   and a first set of bell schedules for each school (below).
+2. **Bell schedules** (one tab per school): every school needs a schedule ticked for each weekday. The sync builds them from
+   the Aeries flex periods (`FTF`), grouping periods by the days in their description ("Period 1 M/T/TH"):
+   - **Mon**: all periods with the Aeries times, already the Monday default.
+   - **Tue/Thu (check times)**, **Wed (check times)**, **Fri (check times)** (names vary by school): the right periods, but with
+     the Monday times, and *not switched on*, because block periods are longer. Fix the times, rename, tick the days.
+   - Periods whose description names no day (Academy, Period 8) aren't placed: add them to the right day's schedule.
+   - The sync's result lists anything that looks wrong (e.g. a 5-minute period).
+   Period **codes must match Aeries** (`FTF.STI`: `P1`, `Acad`…), because that's how a kiosk knows which class is in its room.
+   Schedules can be copied between schools.
+3. **Calendar** (per school): mark holidays and breaks (*No school*, tick *Apply to all schools*), finals and minimum days.
+   Applied to all schools, a schedule is matched by name, so give each school's minimum day the same name.
+4. **Destinations**: e.g. Restroom (max 4 out school-wide, 8 minutes), Nurse (teacher approves), Library (teacher approves).
+5. **Rules**: passes per day, no passes in the first/last N minutes, students who can't be out together.
+6. **Rooms**: rename Aeries rooms if you like ("Room 214" → "Science Lab", which is safe across syncs), set how many can be out at
+   once, and add non-class rooms by hand.
+7. **Kiosk devices**: set up each screen (below), then pair it.
+
+### Setting up and pairing a screen
+
+Every screen opens `https://hallpass.<domain>/device`. The first time, it shows a **6-letter code and a QR code**.
+An admin scans the QR code with their phone (signed in to Hall Pass) and picks the room, or types the code under
+**Setup → Kiosk devices**. The screen switches to the room within a few seconds. To move a screen to another room: **Unpair**,
+then pair it again.
+
+| Device | How |
+|---|---|
+| **Chromebook** | Google Admin console → Devices → Chrome → Apps & extensions → **Kiosks** → add by URL `https://hallpass.<domain>/device`, set it to auto-launch, and put the Chromebooks in that OU. |
+| **Android tablet** | Fully Kiosk Browser (or your MDM's dedicated-device mode), start URL `https://hallpass.<domain>/device`. |
+| **Raspberry Pi / Linux** | `curl -fsSL https://hallpass.<domain>/kiosk-client/install.sh \| sudo bash -s -- https://hallpass.<domain>`. See [kiosk-client/README.md](kiosk-client/README.md). |
+
+A USB barcode scanner works on any of them: it types the ID and presses Enter, which the kiosk picks up on the main screen
+(scan to return, or scan to start a pass without finding your name).
+
+## How the Aeries sync works
+
+`aeries_sync.py` reads the local copy of Aeries (`LocalAeries` on sqlserver, read-only) daily at `AERIES_SYNC_TIME` (default 05:00), with **Sync now** on the admin page, or `python app.py sync-aeries`.
+
+| Aeries | Hall Pass |
+|---|---|
+| `LOC` | school names, if present (LocalAeries has no LOC, so names from the first sync are kept; edit them in SQL if needed) |
+| `STU` (`DEL=0`, `TG=''`) | students, matched on `STU.ID`, the ID students type or scan |
+| `STF` + `SSE` | teachers (staff role `teacher`), matched on `STF.EM` email |
+| `MST` + `CRS` + `FTF` | classes: room `RM`, course name, period `FTF.STI` (via `MST.FSQ`; flex periods, so `MST.PD` is 0) |
+| `FTF` | first bell schedules for a school that has none (see above) |
+| `MST.RM` | rooms, one per distinct room number per school, named "Room &lt;RM&gt;" |
+| `SEC` (`DEL=0`) | rosters |
+
+On every run it **keeps** room names you changed, room overrides on classes, and everything you added by hand.
+Students and Aeries teachers who are gone are deactivated (not deleted, so pass history stays).
+If Aeries returns no students or sections, nothing changes.
+
+Only this semester's sections are used: `MST.SM` `Y` and `F` from July to December, `Y` and `S` from January to June
+(`AERIES_MST_FILTER`). Several sections in the same room and period (combined classes) show one combined roster.
+
+## Settings (environment variables)
+
+| Variable | What it does |
+|---|---|
+| `SETTINGS_FILE` | path of settings.json in the container (default `/config/settings.json`) |
+| `MSSQL_SERVER` / `MSSQL_DATABASE` | Hall Pass's database (`Hallpass`; server from settings.json) |
+| `MSSQL_USER` / `MSSQL_PASSWORD` | its SQL login (from settings.json) |
+| `MSSQL_ENCRYPT` / `MSSQL_TRUST_SERVER_CERTIFICATE` | connection encryption (defaults `yes` / `yes`) |
+| `AUTO_CREATE_SCHEMA` | `0` stops the app from creating its tables |
+| `AERIES_SERVER` / `AERIES_DATABASE` | where the Aeries tables are read: sqlserver (`LocalAERIES_DBServer`) / `LocalAeries` |
+| `AERIES_USER` / `AERIES_PASSWORD` | login for that database (`LocalAERIES_Username` / `LocalAERIES_Password`) |
+| `AERIES_SCHOOLS` | school code(s) to import, comma-separated |
+| `AERIES_SYNC_TIME` | daily sync time, 24-hour `HH:MM`; empty = only by hand |
+| `AERIES_MST_FILTER` | `auto` (default: this semester), `none`, or your own SQL on `MST m`, e.g. `AND m.SM IN ('Y','S')` |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth client (from settings.json) |
+| `STAFF_DOMAIN` | only Google accounts from this domain can sign in |
+| `STAFF_OUS` | Google org units allowed to sign in, comma-separated (from `AllowedOUs`); empty = no directory check |
+| `GOOGLE_SERVICE_ACCOUNT_FILE` | service account with domain-wide delegation (from `ServiceAccountFile`; `/config/service-account.json` in Docker) |
+| `GOOGLE_ADMIN_SUBJECT` | Workspace admin the service account acts as (from `AdminEmail`) |
+| `ADMIN_EMAILS` | first admin(s); used only while there are no admins |
+| `TZ` | time zone, e.g. `America/Los_Angeles` |
+| `ORG_NAME` | name shown in the header |
+| `PUBLIC_URL` | the address kiosks and phones use, if the server sees a different hostname |
+| `TRUST_PROXY` | `1` behind Nginx Proxy Manager |
+| `DEV_LOGIN` | **testing only**: `1` allows signing in as any staff email without Google |
+
+## Things to know
+
+- **Kiosks only allow passes during a period**, outside the first/last N minutes (Rules). Teachers can write a pass any time.
+- **Pending requests** expire after 10 minutes. **Passes left open** overnight are closed automatically and marked *auto*.
+- **Wrong IDs**: after 5 wrong IDs in 2 minutes, a kiosk pauses ID entry for a minute.
+- **Teachers** see passes from rooms where they teach any class. Admins see everything.
+- **Privacy**: kiosks show first name + last initial (full last name only if two students would look the same).
+
+## Try it without Aeries
+
+```bash
+docker compose run --rm hallpass python app.py demo-data
+```
+This loads three rooms, 75 made-up students (IDs 100000, 100037, 100074, …), three demo teachers, and an
+*All day (demo)* schedule on today's date so the kiosk works whenever you test. Only use it on an empty database.

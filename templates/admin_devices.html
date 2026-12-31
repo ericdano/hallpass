@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Kiosk devices{% endblock %}
+{% block body %}
+<div class="grid">
+  <div class="card">
+    <h2>Pair a screen</h2>
+    <p>On the screen, open <code class="url">{{ device_url }}</code>. It shows a 6-letter code and a QR code.
+       Scan the QR code with your phone (signed in here), or type the code:</p>
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="code">
+      <input name="code" maxlength="8" placeholder="ABC234" autocomplete="off" style="text-transform:uppercase;width:8rem">
+      <button>Next</button>
+    </form>
+  </div>
+  <div class="card">
+    <h2>Setting up the screens</h2>
+    <p><strong>Chromebooks:</strong> Google Admin console → Devices → Chrome → Apps &amp; extensions → <em>Kiosks</em> →
+       add a kiosk app by URL: <code class="url">{{ device_url }}</code>. Turn on auto-launch for the device OU.</p>
+    <p><strong>Android tablets:</strong> Fully Kiosk Browser (or your MDM's dedicated-device mode) with the start URL
+       <code class="url">{{ device_url }}</code>.</p>
+    <p><strong>Raspberry Pi / Linux:</strong> run once on the device:</p>
+    <p><code class="url" id="installCmd">{{ install_cmd }}</code>
+       <button type="button" class="secondary" onclick="navigator.clipboard.writeText(document.getElementById('installCmd').textContent).then(()=>{this.textContent='Copied'})">Copy</button></p>
+  </div>
+</div>
+<div class="card">
+  <h2>Screens</h2>
+  <table>
+    <tr><th>Device</th><th>Room</th><th>Last seen</th><th>Browser</th><th></th></tr>
+    {% for d in devices %}
+    <tr><td>#{{ d.id }}</td>
+        <td>{% if d.room %}{{ d.room }}{% else %}<span class="pill warn">not paired</span> <code>{{ d.pair_code or '' }}</code>
+            {% if d.pair_code %}<a href="{{ url_for('pair', code=d.pair_code) }}">pair</a>{% endif %}{% endif %}</td>
+        <td>{% if d.last_seen and d.last_seen > now_ts - 120 %}<span class="pill in">online</span>{% else %}{{ d.last_seen|dt if d.last_seen else 'never' }}{% endif %}</td>
+        <td class="small muted" title="{{ d.label }}">{{ (d.label or '')[:60] }}</td>
+        <td class="num nowrap"><form class="inline" method="post">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="device_id" value="{{ d.id }}">
+          {% if d.room %}<button name="op" value="unpair" class="secondary" onclick="return confirm('Unpair this screen? It will show a new pairing code.')">Unpair</button>{% endif %}
+          <button name="op" value="remove" class="secondary" onclick="return confirm('Remove this screen?')">Remove</button></form></td></tr>
+    {% else %}<tr><td class="muted" colspan="5">No screens yet.</td></tr>{% endfor %}
+  </table>
+</div>
+{% endblock %}

@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Overview{% endblock %}
+{% block body %}
+{% set missing = [] %}
+{% if not setup.rooms %}{% set _ = missing.append(('Rooms', url_for('admin_rooms'))) %}{% endif %}
+{% if not setup.default %}{% set _ = missing.append(('weekday bell schedules', url_for('admin_schedules'))) %}{% endif %}
+{% if not setup.destinations %}{% set _ = missing.append(('Destinations', url_for('admin_destinations'))) %}{% endif %}
+{% if not setup.students %}{% set _ = missing.append(('Students (Aeries sync or paste)', url_for('admin_sync'))) %}{% endif %}
+{% if missing %}
+<div class="notice">To finish setting up, add:
+  {% for label, href in missing %}<a href="{{ href }}">{{ label }}</a>{{ ', ' if not loop.last }}{% endfor %}.</div>
+{% endif %}
+<div class="nowgrid">
+  {% for c in clocks %}
+  <div>{% if c.school %}<span class="muted">{{ school_name(c.school, true) }}:</span> {% endif %}
+    {% if c.period %}<strong>{{ c.period.label }}</strong> · ends {{ c.period.end_min|hhmm }}
+      {% if not c.open %}<span class="pill warn">{{ c.status }}</span>{% endif %}
+    {% else %}<strong class="{{ 'bad' if 'No bell schedule' in c.status }}">{{ c.status }}</strong>{% endif %}</div>
+  {% endfor %}
+</div>
+<div class="stats">
+  <div class="stat"><div class="n">{{ out|selectattr('status', 'equalto', 'active')|list|length }}</div><div>out now</div></div>
+  <div class="stat"><div class="n">{{ out|selectattr('status', 'equalto', 'pending')|list|length }}</div><div>waiting for OK</div></div>
+  <div class="stat"><div class="n">{{ out|selectattr('overdue')|list|length }}</div><div>overdue</div></div>
+  <div class="stat"><div class="n">{{ stats.total or 0 }}</div><div>passes today</div></div>
+  <div class="stat"><div class="n">{{ '%.0f'|format(stats.avg_min) if stats.avg_min else '—' }}</div><div>avg minutes</div></div>
+</div>
+<div class="grid">
+  <div class="card">
+    <div class="spread"><h2>Out now</h2><a href="{{ url_for('whos_out') }}">Full list →</a></div>
+    <table>
+      {% for p in out[:15] %}
+      <tr class="{{ 'overdue' if p.overdue }}"><td>{{ p.first_name }} {{ p.last_name }}</td><td>{{ p.dest }}</td>
+          <td>{{ room_label({'name': p.room, 'school': p.school}) if p.room else '' }}</td><td class="num">{{ p.out_secs|mins }}</td></tr>
+      {% else %}<tr><td class="muted">Nobody.</td></tr>{% endfor %}
+    </table>
+  </div>
+  <div class="card">
+    <h2>Most passes, last 7 days</h2>
+    <table>
+      {% for s in top %}
+      <tr><td><a href="{{ url_for('admin_student', sid=s.sid) }}">{{ s.last_name }}, {{ s.first_name }}</a></td>
+          <td class="muted">{{ s.grade or '' }}</td><td class="num">{{ s.n }}</td></tr>
+      {% else %}<tr><td class="muted">No passes yet.</td></tr>{% endfor %}
+    </table>
+  </div>
+  <div class="card">
+    <div class="spread"><h2>Kiosks</h2><a href="{{ url_for('admin_devices') }}">Manage →</a></div>
+    <p>{{ devices|length }} paired{% if offline %}, <strong class="bad">{{ offline|length }} offline</strong>{% endif %}.</p>
+    {% if offline %}<table class="small">{% for d in offline %}
+      <tr><td>{{ room_label(d) }}</td><td class="muted">last seen {{ d.last_seen|dt if d.last_seen else 'never' }}</td></tr>
+    {% endfor %}</table>{% endif %}
+  </div>
+</div>
+{% endblock %}

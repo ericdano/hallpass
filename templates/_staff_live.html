@@ -1,0 +1,32 @@
+{# Refreshed every few seconds on the teacher page. #}
+<div class="card">
+  <h2>Waiting for approval {% if pending %}<span class="pill warn">{{ pending|length }}</span>{% endif %}</h2>
+  {% if pending %}
+  <table>
+    {% for p in pending %}
+    <tr><td><strong>{{ p.first_name }} {{ p.last_name }}</strong><div class="small muted">{{ room_label({'name': p.room, 'school': p.school}) if p.room else '' }}</div></td>
+        <td>{{ p.dest }}</td><td class="small muted">{{ p.out_secs|mins }} ago</td>
+        <td class="num nowrap">
+          <form class="inline" method="post" action="{{ url_for('staff_pass_action', pid=p.id) }}">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="next" value="/staff">
+            <button name="op" value="approve">Approve</button>
+            <button name="op" value="deny" class="secondary">Deny</button></form></td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">No requests.</p>{% endif %}
+</div>
+<div class="card">
+  <h2>Out now {% if out %}<span class="pill in">{{ out|length }}</span>{% endif %}</h2>
+  {% if out %}
+  <table>
+    {% for p in out %}
+    <tr class="{{ 'overdue' if p.overdue }}"><td><strong>{{ p.first_name }} {{ p.last_name }}</strong><div class="small muted">{{ room_label({'name': p.room, 'school': p.school}) if p.room else 'no room' }}</div></td>
+        <td>{{ p.dest }}</td>
+        <td class="nowrap">{{ p.out_secs|mins }}{% if p.overdue %} <span class="pill bad">overdue</span>{% endif %}<div class="small muted">since {{ p.started_at|t }}</div></td>
+        <td class="num"><form class="inline" method="post" action="{{ url_for('staff_pass_action', pid=p.id) }}">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="next" value="/staff">
+          <button name="op" value="end" class="secondary">Back</button></form></td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">Nobody is out.</p>{% endif %}
+</div>

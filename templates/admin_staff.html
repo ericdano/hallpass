@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Staff{% endblock %}
+{% block body %}
+<div class="grid">
+  <div class="card">
+    <h2>Staff <span class="small muted">({{ counts.admins or 0 }} admins, {{ counts.teachers or 0 }} teachers, {{ counts.viewers or 0 }} view-only)</span></h2>
+    <form method="get"><input name="q" value="{{ q }}" placeholder="Search name or email"> <button>Search</button></form>
+    <p class="small muted">{% if q %}Matches for “{{ q }}”.{% else %}Showing admins, view-only staff and staff added by hand. Teachers from Aeries are added by the sync; search to find them.{% endif %}</p>
+    <table>
+      {% for s in staff %}
+      <tr class="{{ 'muted' if not s.active }}"><td>{{ s.name or '' }}<div class="small muted">{{ s.email }}</div></td>
+          <td>{% if s.role == 'admin' %}<span class="pill in">admin</span>{% elif s.role == 'viewer' %}view-only{% else %}teacher{% endif %}{% if not s.active %} <span class="pill out">inactive</span>{% endif %}</td>
+          <td class="small muted">{{ s.sections }} classes · {{ s.source }}</td>
+          <td class="small muted">{{ s.last_login|dt if s.last_login else 'never signed in' }}</td>
+          <td class="num nowrap">{% if s.email != me %}<form class="inline" method="post">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="email" value="{{ s.email }}">
+            {% if s.role != 'admin' %}<button name="op" value="make_admin" class="link small">make admin</button>{% endif %}
+            {% if s.role != 'teacher' %}<button name="op" value="make_teacher" class="link small">{{ 'remove admin' if s.role == 'admin' else 'make teacher' }}</button>{% endif %}
+            {% if s.role != 'viewer' %}<button name="op" value="make_viewer" class="link small">view-only</button>{% endif %}
+            {% if s.active %}<button name="op" value="deactivate" class="link small">deactivate</button>
+            {% else %}<button name="op" value="activate" class="link small">reactivate</button>{% endif %}
+          </form>{% else %}<span class="small muted">you</span>{% endif %}</td></tr>
+      {% else %}<tr><td class="muted">Nobody.</td></tr>{% endfor %}
+    </table>
+  </div>
+  <div class="card">
+    <h2>Add staff</h2>
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="add">
+      <label>Email</label><input name="email" type="email" placeholder="someone@{{ domain or 'school.org' }}" required>
+      <label>Name</label><input name="name" maxlength="100">
+      <label>Role</label><select name="role"><option value="teacher">Teacher: their own rooms</option><option value="viewer">View-only: who's out</option><option value="admin">Admin: everything</option></select>
+      <p><button>Add</button></p>
+    </form>
+    <p class="small muted">Teachers see and approve passes from rooms where they teach a class.
+       View-only staff (campus supervisors) see who's out at every school but can't approve, end or write passes.
+       Office staff who manage passes (attendance) should be admins.</p>
+    {% if auto_viewers %}<p class="small muted">Anyone in the Google org units {{ ous }} who isn't listed here can sign in
+       and is added as view-only automatically. Deactivate someone to keep them out.</p>{% endif %}
+  </div>
+</div>
+{% endblock %}

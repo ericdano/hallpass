@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}Bell schedules{% endblock %}
+{% block body %}
+{% if school_list %}
+<div class="tabs">
+  {% for code, name in school_list.items() %}
+  <a href="{{ url_for('admin_schedules', school=code) }}" class="{{ 'on' if school == code }}">{{ name|replace(' High School', '') }}</a>
+  {% endfor %}
+  <a href="{{ url_for('admin_schedules', school='all') }}" class="{{ 'on' if not school }}" title="Used by any school that has no schedules of its own">Shared</a>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>{{ school_name(school) or 'Shared schedules' }}: which schedule runs each weekday</h2>
+  <div class="week-cov">
+    {% for c in coverage %}
+    <div class="{{ 'bad' if not c.names }}"><strong>{{ c.day }}</strong><br>
+      {% if c.names %}{{ c.names|join(', ') }}{% else %}nothing set{% endif %}</div>
+    {% endfor %}
+  </div>
+  {% if coverage|selectattr('names', 'equalto', [])|list %}
+  <p class="small bad">Kiosks{{ ' at ' ~ school_name(school, true) if school }} are closed on days with nothing set.
+     Tick the days on a schedule below (after checking its times).</p>
+  {% endif %}
+  <p class="small muted">Holidays, finals and minimum days go on the <a href="{{ url_for('admin_calendar', school=school or '') }}">Calendar</a>;
+     a calendar entry wins over the weekday default.</p>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <h2>Schedules</h2>
+    <table>
+      {% for s in schedules %}
+      <tr class="{{ 'sel' if s.id == sel }}"><td><a href="{{ url_for('admin_schedules', school=school or 'all', s=s.id) }}">{{ s.name }}</a></td>
+          <td class="small muted">{% for ch in (s.days or '') %}{{ day_names[day_letters.index(ch)] }}{{ ', ' if not loop.last }}{% else %}not a weekday default{% endfor %}</td></tr>
+      {% else %}<tr><td class="muted">None yet.{% if school %} The Aeries sync creates them from Aeries flex periods.{% endif %}</td></tr>{% endfor %}
+    </table>
+    <h3>Add a schedule</h3>
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="add_schedule">
+      <input type="hidden" name="school" value="{{ school or '' }}">
+      <input name="name" placeholder="Minimum day" maxlength="60" required>
+      {% if copyable %}<select name="copy_from"><option value="">empty</option>
+        {% for s in copyable %}<option value="{{ s.id }}">copy {{ (school_name(s.school, true) ~ ': ') if s.school }}{{ s.name }}</option>{% endfor %}</select>{% endif %}
+      <button>Add</button>
+    </form>
+  </div>
+
+  {% if sel %}
+  {% set cur = schedules|selectattr('id', 'equalto', sel)|first %}
+  <div class="card">
+    <form method="post" class="spread">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="schedule_id" value="{{ sel }}">
+      <input type="hidden" name="school" value="{{ school or '' }}">
+      <span><input name="name" value="{{ cur.name }}" maxlength="60"> <button name="op" value="rename" class="secondary">Rename</button></span>
+      <button name="op" value="delete_schedule" class="secondary" onclick="return confirm('Delete this schedule?')">Delete</button>
+    </form>
+    <form method="post" class="daypick">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="days">
+      <input type="hidden" name="schedule_id" value="{{ sel }}"><input type="hidden" name="school" value="{{ school or '' }}">
+      <span class="small muted">Runs by default on:</span>
+      {% for ch in day_letters %}
+      <label class="check"><input type="checkbox" name="day_{{ ch }}" value="1" {{ 'checked' if ch in (cur.days or '') }}> {{ day_names[loop.index0] }}</label>
+      {% endfor %}
+      <button class="secondary">Save days</button>
+    </form>
+    {% if '(check times)' in cur.name %}<p class="notice small">Made by the Aeries sync from the Monday times. On block days the real
+      periods are longer: fix the times, rename it, then tick its days.</p>{% endif %}
+    <form method="post" id="timesForm">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="save_periods">
+      <input type="hidden" name="schedule_id" value="{{ sel }}"><input type="hidden" name="school" value="{{ school or '' }}">
+    </form>
+    <table>
+      <tr><th>Code</th><th>Label</th><th>Start</th><th>End</th><th></th></tr>
+      {% for p in periods %}
+      <tr class="{{ 'overdue' if p.end_min - p.start_min < 20 }}"><td><code>{{ p.code }}</code></td><td class="small">{{ p.label }}</td>
+          <td><input form="timesForm" type="time" name="start_{{ p.id }}" value="{{ p.start_min|hhmm24 }}"></td>
+          <td><input form="timesForm" type="time" name="end_{{ p.id }}" value="{{ p.end_min|hhmm24 }}"></td>
+          <td class="num"><form class="inline" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="schedule_id" value="{{ sel }}"><input type="hidden" name="period_id" value="{{ p.id }}">
+            <input type="hidden" name="school" value="{{ school or '' }}">
+            <button name="op" value="delete_period" class="link small">remove</button></form></td></tr>
+      {% else %}<tr><td class="muted" colspan="5">No periods yet.</td></tr>{% endfor %}
+    </table>
+    {% if periods %}<p><button form="timesForm">Save times</button></p>{% endif %}
+    <h3>Add a period</h3>
+    <form method="post" class="row">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="add_period">
+      <input type="hidden" name="schedule_id" value="{{ sel }}"><input type="hidden" name="school" value="{{ school or '' }}">
+      <span><label>Code</label><input name="code" maxlength="10" style="width:6rem" list="codes" required></span>
+      <span><label>Label</label><input name="label" maxlength="40" placeholder="Period 1" style="width:9rem"></span>
+      <span><label>Start</label><input name="start" type="time" required></span>
+      <span><label>End</label><input name="end" type="time" required></span>
+      <span><button>Add</button></span>
+    </form>
+    <datalist id="codes">{% for c in codes %}<option value="{{ c }}">{% endfor %}</datalist>
+    <p class="small muted">The <strong>code</strong> must match the class's period in Aeries{% if codes %} ({{ codes|join(', ') }}){% endif %}:
+       that's how a kiosk knows which class is in the room. Leave out passing periods and lunch; kiosks are closed between periods.
+       Periods shorter than 20 minutes are highlighted.</p>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

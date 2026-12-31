@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Class{% endblock %}
+{% block body %}
+<p><a href="{{ url_for('admin_sections') }}">← Classes</a></p>
+<div class="grid">
+  <div class="card">
+    <h2>{{ sec.course or 'Class' }} · period {{ sec.period_code }}</h2>
+    <p class="small muted">{% if manual %}Added by hand.{% else %}From Aeries (section {{ sec.aeries_se }}, school {{ sec.school }}). Period, course and roster update with each sync.{% endif %}</p>
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="room">
+      {% if manual %}
+      <label>Period code</label><input name="period_code" value="{{ sec.period_code }}" maxlength="10" style="width:5rem">
+      <label>Course</label><input name="course" value="{{ sec.course or '' }}" maxlength="100">
+      {% endif %}
+      <label>Room</label>
+      <select name="room_id">{% if not manual %}<option value="">(as in Aeries)</option>{% endif %}
+        {% for r in rooms %}<option value="{{ r.id }}" {{ 'selected' if r.id == (sec.room_override_id or sec.room_id) }}>{{ r.name }}{% if not manual and r.id == sec.room_id %} (Aeries){% endif %}</option>{% endfor %}</select>
+      <p><button>Save</button></p>
+    </form>
+    <h3>Teachers</h3>
+    <table>{% for t in teachers %}
+      <tr><td>{{ t.name or t.email }}</td><td class="small muted">{{ t.email }}</td>
+          <td class="num"><form class="inline" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="op" value="teacher_remove"><input type="hidden" name="email" value="{{ t.email }}">
+            <button class="link small">remove</button></form></td></tr>
+      {% else %}<tr><td class="muted">None.</td></tr>{% endfor %}</table>
+    <form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="teacher_add">
+      <input name="email" list="staffList" placeholder="teacher email"> <button class="secondary">Add teacher</button></form>
+    <datalist id="staffList">{% for s in staff %}<option value="{{ s.email }}">{{ s.name or '' }}</option>{% endfor %}</datalist>
+    {% if not manual %}<p class="small muted">Teachers you add to an Aeries class are replaced at the next sync.</p>{% endif %}
+    {% if manual %}<form method="post" style="margin-top:1rem"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <button name="op" value="delete" class="secondary" onclick="return confirm('Delete this class?')">Delete class</button></form>{% endif %}
+  </div>
+  <div class="card">
+    <h2>Students ({{ students|length }})</h2>
+    {% if manual %}
+    <form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="roster_add">
+      <textarea name="ids" placeholder="Student IDs, separated by spaces, commas or new lines" style="min-height:4rem"></textarea>
+      <button class="secondary">Add students</button></form>
+    {% endif %}
+    <table class="small">{% for s in students %}
+      <tr><td>{{ s.last_name }}, {{ s.first_name }}</td><td class="muted">{{ s.stu_id }}</td>
+          <td class="num">{% if manual %}<form class="inline" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="op" value="roster_remove"><input type="hidden" name="sid" value="{{ s.sid }}">
+            <button class="link small">remove</button></form>{% endif %}</td></tr>
+      {% else %}<tr><td class="muted">None.</td></tr>{% endfor %}</table>
+  </div>
+</div>
+{% endblock %}
