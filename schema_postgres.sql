@@ -121,6 +121,8 @@ CREATE TABLE IF NOT EXISTS hallpass.destinations (
   sort           INT         NOT NULL DEFAULT 0,
   active         INT         NOT NULL DEFAULT 1
 );
+-- removed = 1: taken off the admin list (kept only because old passes point at it).
+ALTER TABLE hallpass.destinations ADD COLUMN IF NOT EXISTS removed INT NOT NULL DEFAULT 0;
 
 -- Students. sid is the internal key; stu_id is the Aeries student ID they type or scan.
 CREATE TABLE IF NOT EXISTS hallpass.students (

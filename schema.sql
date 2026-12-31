@@ -182,6 +182,10 @@ CREATE TABLE hallpass.destinations (
   active         INT          NOT NULL DEFAULT 1
 );
 GO
+-- removed = 1: taken off the admin list (kept only because old passes point at it).
+IF COL_LENGTH('hallpass.destinations', 'removed') IS NULL
+  ALTER TABLE hallpass.destinations ADD removed INT NOT NULL DEFAULT 0;
+GO
 
 -- Students. sid is our internal key (sent to kiosks); stu_id is the Aeries
 -- permanent ID the student types or scans to prove who they are.

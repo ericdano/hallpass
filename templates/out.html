@@ -12,9 +12,12 @@
   {% for dest, rows in groups|dictsort %}
   <h3>{{ dest }} ({{ rows|length }})</h3>
   <table>
-    <tr><th>Student</th><th>Grade</th><th>From</th><th>Out since</th><th>Status</th></tr>
+    <tr>{% if show_photos %}<th class="photo-col"></th>{% endif %}<th>Student</th><th>Grade</th><th>From</th><th>Out since</th><th>Status</th></tr>
     {% for p in rows %}
-    <tr class="{{ 'overdue' if p.overdue }}"><td>{{ p.last_name }}, {{ p.first_name }} <span class="small muted">{{ p.stu_id }}</span></td>
+    <tr class="{{ 'overdue' if p.overdue }}">{% if show_photos %}<td class="photo-col">{% if photos[p.sid] %}<button type="button" class="thumb"
+          data-src="{{ url_for('staff_photo', sid=p.sid, v=photos[p.sid]) }}" data-name="{{ p.first_name }} {{ p.last_name }}"
+          aria-label="Picture of {{ p.first_name }} {{ p.last_name }}"><img src="{{ url_for('staff_photo', sid=p.sid, v=photos[p.sid]) }}"
+          alt="" loading="lazy"></button>{% endif %}</td>{% endif %}<td>{{ p.last_name }}, {{ p.first_name }} <span class="small muted">{{ p.stu_id }}</span></td>
         <td>{{ p.grade or '' }}</td><td>{{ room_label({'name': p.room, 'school': p.school}) if p.room else school_name(p.school, true) or '—' }}</td>
         <td>{{ (p.started_at or p.requested_at)|t }} ({{ p.out_secs|mins }})</td>
         <td>{% if p.status == 'pending' %}<span class="pill warn">waiting for OK</span>{% elif p.overdue %}<span class="pill bad">overdue</span>{% else %}<span class="pill in">out</span>{% endif %}</td></tr>
@@ -22,5 +25,22 @@
   </table>
   {% else %}<p class="muted">Every student is in class.</p>{% endfor %}
 </div>
+<dialog id="photoBox" class="photo-box" aria-label="Student picture">
+  <img id="photoBig" alt="">
+  <p id="photoName"></p>
+  <form method="dialog"><button class="secondary">Close</button></form>
+</dialog>
 {% endblock %}
-{% block scripts %}<script>setTimeout(() => location.reload(), 10000);</script>{% endblock %}
+{% block scripts %}<script>
+// Refresh every 10 seconds, but not while a picture is open.
+const box = document.getElementById('photoBox');
+let due = false;
+setInterval(() => { if (box.open) due = true; else location.reload(); }, 10000);
+box.addEventListener('close', () => { if (due) location.reload(); });
+box.addEventListener('click', e => { if (e.target === box) box.close(); });
+document.querySelectorAll('button.thumb').forEach(b => b.addEventListener('click', () => {
+  document.getElementById('photoBig').src = b.dataset.src;
+  document.getElementById('photoName').textContent = b.dataset.name;
+  box.showModal();
+}));
+</script>{% endblock %}

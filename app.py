@@ -144,6 +144,7 @@ SETTING_DEFAULTS = {
     "blackout_end": "10",         # ...or the last N minutes
     "camera_scan": "0",           # 1 = kiosks offer "scan my ID with the camera"
     "kiosk_photos": "1",          # 1 = kiosks show the student's Aeries picture on the confirm screen
+    "staff_photos": "1",          # 1 = Who's out shows a small picture of each student (click for full size)
 }
 
 def _build_id():
@@ -311,6 +312,7 @@ SCHEMA_CHECK = """SELECT CASE WHEN OBJECT_ID('hallpass.v_passes') IS NULL
     OR COL_LENGTH('hallpass.rooms', 'demo_period') IS NULL
     OR COL_LENGTH('hallpass.passes', 'overdue_alerted') IS NULL
     OR OBJECT_ID('hallpass.student_photos') IS NULL
+    OR COL_LENGTH('hallpass.destinations', 'removed') IS NULL
     OR OBJECT_ID('hallpass.aeries_days') IS NULL THEN 1 ELSE 0 END"""
 
 
@@ -1309,10 +1311,10 @@ _photo_ok = {}   # device id -> {sid: until}: students who proved their ID there
 _photo_lock = threading.Lock()
 
 
-def photo_versions(sids):
-    """{sid: short version} for students with an Aeries picture (empty if kiosk photos are off)."""
+def photo_versions(sids, setting="kiosk_photos"):
+    """{sid: short version} for students with an Aeries picture (empty if that setting is off)."""
     sids = [s for s in sids if s]
-    if not sids or int_setting("kiosk_photos") != 1:
+    if not sids or int_setting(setting) != 1:
         return {}
     out = {}
     for i in range(0, len(sids), 500):
@@ -1349,7 +1351,24 @@ def device_photo(sid):
     dev = current_device()
     if not dev or not dev["room_id"] or int_setting("kiosk_photos") != 1 or not _kiosk_may_see(dev, sid):
         abort(404)
-    ph = db().one("SELECT ph.photo, ph.content_type, ph.version FROM hallpass.student_photos ph "
+    return _photo_response(sid)
+
+
+@app.route("/photo/<int:sid>")
+@staff_required
+@viewer_ok
+def staff_photo(sid):
+    """For Who's out: a student who is out (or waiting) right now; admins can see any student."""
+    if int_setting("staff_photos") != 1:
+        abort(404)
+    if g.me["role"] != "admin" and not db().scalar(
+            "SELECT COUNT(*) FROM hallpass.passes WHERE sid=? AND status IN ('pending','active')", sid):
+        abort(404)
+    return _photo_response(sid)
+
+
+def _photo_response(sid):
+    ph = db().one("SELECT ph.photo, ph.content_type FROM hallpass.student_photos ph "
                   "JOIN hallpass.students st ON st.stu_id=ph.stu_id WHERE st.sid=?", sid)
     if not ph:
         abort(404)
@@ -1721,7 +1740,9 @@ def whos_out():
     groups = {}
     for p in passes:
         groups.setdefault(p["dest"], []).append(p)
-    return render_template("out.html", groups=groups, total=len(passes), school=sch,
+    photos = photo_versions([p["sid"] for p in passes], "staff_photos")
+    return render_template("out.html", groups=groups, total=len(passes), school=sch, photos=photos,
+                           show_photos=int_setting("staff_photos") == 1,
                            schools_list=list(schools()), generated=now())
 
 
@@ -2092,7 +2113,28 @@ def admin_destinations():
         name = (f.get("name") or "").strip()[:60]
         vals = (1 if f.get("needs_approval") else 0, max(0, f.get("max_out", type=int) or 0),
                 min(240, max(1, f.get("max_minutes", type=int) or 10)), f.get("sort", type=int) or 0)
-        if not name:
+        dest = db().one("SELECT * FROM hallpass.destinations WHERE id=?", f.get("dest_id", type=int)) \
+            if f.get("dest_id") else None
+        if f.get("op") in ("remove", "restore"):
+            if not dest:
+                abort(404)
+            if f["op"] == "restore":
+                db().run("UPDATE hallpass.destinations SET removed=0, active=1 WHERE id=?", dest["id"])
+                audit("destination restored", dest["name"])
+                flash(f"{dest['name']} is back.", "ok")
+            elif db().scalar("SELECT COUNT(*) FROM hallpass.passes WHERE destination_id=? "
+                             "AND status IN ('pending','active')", dest["id"]):
+                flash(f"Students are at {dest['name']} right now. Remove it once they're back.", "error")
+            elif db().scalar("SELECT COUNT(*) FROM hallpass.passes WHERE destination_id=?", dest["id"]):
+                # Old passes point at it: keep the row (reports still show the name), hide it everywhere.
+                db().run("UPDATE hallpass.destinations SET removed=1, active=0 WHERE id=?", dest["id"])
+                audit("destination removed", f"{dest['name']} (kept for pass history)")
+                flash(f"Removed {dest['name']}. Old passes still show it in reports.", "ok")
+            else:
+                db().run("DELETE FROM hallpass.destinations WHERE id=?", dest["id"])
+                audit("destination deleted", dest["name"])
+                flash(f"Deleted {dest['name']}.", "ok")
+        elif not name:
             flash("Give it a name.", "error")
         elif f.get("op") == "add":
             db().run("INSERT INTO hallpass.destinations(name,needs_approval,max_out,max_minutes,sort) "
@@ -2105,8 +2147,9 @@ def admin_destinations():
             audit("destination changed", name)
         db().commit()
         return redirect(url_for("admin_destinations"))
-    dests = db().all("SELECT * FROM hallpass.destinations ORDER BY active DESC, sort, name")
-    return render_template("admin_destinations.html", dests=dests)
+    dests = db().all("SELECT * FROM hallpass.destinations WHERE removed=0 ORDER BY active DESC, sort, name")
+    removed = db().all("SELECT id, name FROM hallpass.destinations WHERE removed=1 ORDER BY name")
+    return render_template("admin_destinations.html", dests=dests, removed=removed)
 
 
 @app.route("/admin/rules", methods=["GET", "POST"])

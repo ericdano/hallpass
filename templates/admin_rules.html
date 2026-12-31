@@ -22,6 +22,10 @@
         Show the student's picture on the kiosk when they confirm</label>
       <p class="small muted">Uses each student's newest picture from Aeries, copied by the nightly sync. Kiosks only get
         pictures of their own room's students, or of a student who just entered their ID there.</p>
+      <label class="check"><input type="checkbox" name="staff_photos" value="1" {{ 'checked' if settings.staff_photos }}>
+        Show student pictures on <em>Who's out</em></label>
+      <p class="small muted">A small picture next to each student who is out; click it for the full-size picture.
+        Staff (including view-only accounts) only get pictures of students who are out right now.</p>
       <p><button>Save</button></p>
     </form>
     <p class="small muted">Per-room limits are on <a href="{{ url_for('admin_rooms') }}">Rooms</a>; per-destination limits on

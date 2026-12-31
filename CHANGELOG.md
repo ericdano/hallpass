@@ -5,6 +5,16 @@ something (a new required setting, a manual database step), MINOR for new featur
 Hall Pass updates its own database tables on start, so upgrading is normally: pull the new image
 and restart.
 
+## [1.4.0] - 2026-12-31
+
+- Who's out shows a small picture of each student who is out; click it for the full-size picture.
+  Staff and view-only accounts only get pictures of students who are out right now. It has its own
+  switch under Setup → Rules.
+- Destinations can be removed (Setup → Destinations). One that was never used is deleted; one with
+  past passes is hidden but kept so reports still show it, and can be brought back. Removal waits
+  until no student is there.
+- Database: a new column, `destinations.removed`, is added automatically on start.
+
 ## [1.3.0] - 2026-12-31
 
 - Student pictures on the kiosk: when a student taps their name or enters their ID, the confirm

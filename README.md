@@ -172,13 +172,17 @@ if nothing is read in 10 seconds the kiosk goes back to the main screen and the 
 The kiosk header shows the room and teacher ("Room 104 – Jane Smith"): the teacher of the class meeting now, or the
 teacher with the most classes in the room between periods.
 
-### Student pictures on the kiosk
+### Student pictures (kiosk and Who's out)
 
 When a student taps their name (or enters their ID), the kiosk shows their newest Aeries picture next to the confirm
 step, so the teacher can see at a glance who's leaving. The nightly sync copies the pictures into Hall Pass's database
 (from the `PIC` table, or the API's Student Pictures), unchanged. A kiosk only gets pictures of its own room's
 students, students out from its room, and a student who just entered their ID on it. Pictures never go to Google Chat
 or the log server. Turn them off under **Setup → Rules**.
+
+**Who's out** shows a small picture next to each student who is out. Click it to see the full-size picture. Staff,
+including view-only accounts, only get pictures of students who are out right now; admins can see any student's.
+This has its own switch under **Setup → Rules**.
 
 ### Demo room (testing a kiosk any time)
 

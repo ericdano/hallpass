@@ -7,7 +7,7 @@
      <strong>Max out</strong>: students there at once, school-wide (0 = no limit).
      <strong>Minutes</strong>: a pass is overdue after this. <strong>Order</strong>: lower shows first.</p>
   <table>
-    <tr><th>Name</th><th>Teacher OK</th><th>Max out</th><th>Minutes</th><th>Order</th><th>Active</th><th></th></tr>
+    <tr><th>Name</th><th>Teacher OK</th><th>Max out</th><th>Minutes</th><th>Order</th><th>Active</th><th></th><th></th></tr>
     {% for d in dests %}{% set f = 'dest' ~ d.id %}
     <tr>
       <td><input form="{{ f }}" name="name" value="{{ d.name }}" maxlength="60"></td>
@@ -19,6 +19,9 @@
       <td><form id="{{ f }}" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
         <input type="hidden" name="op" value="save"><input type="hidden" name="dest_id" value="{{ d.id }}">
         <button class="secondary">Save</button></form></td>
+      <td><form method="post" onsubmit='return confirm({{ ("Remove " ~ d.name ~ "? Kiosks stop offering it right away.")|tojson }})'>
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="op" value="remove">
+        <input type="hidden" name="dest_id" value="{{ d.id }}"><button class="link small">remove</button></form></td>
     </tr>
     {% endfor %}
     <tr>
@@ -30,7 +33,14 @@
       <td></td>
       <td><form id="newdest" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
         <input type="hidden" name="op" value="add"><button>Add</button></form></td>
+      <td></td>
     </tr>
   </table>
+  <p class="small muted"><strong>Active</strong> off hides a destination from kiosks for now. <strong>Remove</strong> takes it off
+    this list. One that was never used is deleted; one with past passes is kept for reports and can be brought back.</p>
+  {% if removed %}<p class="small">Removed:
+    {% for r in removed %}<form class="inline" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="op" value="restore"><input type="hidden" name="dest_id" value="{{ r.id }}">
+      {{ r.name }} <button class="link small">bring back</button></form>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
 </div>
 {% endblock %}
