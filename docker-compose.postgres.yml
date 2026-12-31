@@ -3,7 +3,7 @@
 # PostgreSQL and the Aeries API".
 #
 #   cp .env.postgres.example .env     # fill it in (keep it private)
-#   docker compose -f docker-compose.postgres.yml up -d --build
+#   docker compose -f docker-compose.postgres.yml up -d
 #
 # The database starts empty. On first start PostgreSQL creates the tables from
 # schema_postgres.sql, and the app checks them on every start. The Aeries sync then fills
@@ -36,7 +36,7 @@ services:
       - backend                      # not published: only Hall Pass can reach it
 
   hallpass:
-    build: .
+    image: ghcr.io/ericdano/hallpass:${HALLPASS_VERSION:-latest}   # or "build: ." to build from source
     container_name: hallpass
     restart: unless-stopped
     depends_on:

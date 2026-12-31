@@ -44,6 +44,7 @@
   {% endfor %}
   {% block body %}{% endblock %}
 </main>
+{% if session.get('staff_email') %}<footer class="app-version">Hall Pass {{ app_version }}</footer>{% endif %}
 {% block scripts %}{% endblock %}
 </body>
 </html>

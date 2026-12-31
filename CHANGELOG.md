@@ -1,0 +1,26 @@
+# Changelog
+
+Versions follow [semantic versioning](https://semver.org): MAJOR when an upgrade needs you to do
+something (a new required setting, a manual database step), MINOR for new features, PATCH for fixes.
+Hall Pass updates its own database tables on start, so upgrading is normally: pull the new image
+and restart.
+
+## [1.0.0] - 2026-12-30
+
+First release.
+
+- Classroom kiosks (Chromebook, Android tablet, Raspberry Pi) paired to a room by QR code; they show
+  the current period's roster, and students tap their name, pick a destination and confirm with their
+  student ID (keypad, USB barcode scanner, or the device camera).
+- Passes start right away or wait for a teacher's OK (per destination or room); teachers approve,
+  deny, end and write passes from their phone or laptop; Who's out school-wide; view-only staff role.
+- Rules: no-pass minutes at the start and end of a period, daily limit per student, students out at
+  once per room and per destination (per school), students who may not be out together.
+- Staff sign-in with Google, limited to a domain and (optionally) Google org units.
+- Aeries sync, nightly or on demand: students, teachers, sections, rooms, rosters, school names, and
+  bell schedules and school days from the Aeries calendar. From a local SQL copy of the Aeries tables
+  or from the Aeries API.
+- Hall Pass's own database on SQL Server or PostgreSQL.
+- Reports: pass history as CSV and PDF, per student and school-wide.
+- Optional event log to a log server (syslog or GELF): passes, wrong IDs, sign-ins, admin changes.
+- Demo room for testing a kiosk any time.

@@ -24,7 +24,10 @@ COPY kiosk-client/ kiosk-client/
 RUN useradd --create-home --uid 1000 hallpass
 USER hallpass
 
-ENV PYTHONUNBUFFERED=1 PORT=5000
+# Release version (set by the release build from the git tag; "dev" for local builds).
+ARG VERSION=dev
+ENV PYTHONUNBUFFERED=1 PORT=5000 HALLPASS_VERSION=$VERSION
+LABEL org.opencontainers.image.source="https://github.com/ericdano/hallpass"
 EXPOSE 5000
 
 HEALTHCHECK --interval=30s --timeout=10s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health')" || exit 1

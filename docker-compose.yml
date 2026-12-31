@@ -1,47 +1,53 @@
+# Hall Pass with SQL Server: Hall Pass's own database plus a local SQL copy of the Aeries tables
+# (setup A in the README). For PostgreSQL + the Aeries API, use docker-compose.postgres.yml.
+#
+#   cp .env.example .env        # fill in (keep it private)
+#   docker compose up -d
+#
+# Your own site-specific changes (reverse-proxy network, mounted settings file, ...) go in
+# docker-compose.override.yml, which Docker Compose merges in automatically and git ignores.
+
 services:
   hallpass:
-    build: .
+    image: ghcr.io/ericdano/hallpass:${HALLPASS_VERSION:-latest}   # released images (README: Releases)
     container_name: hallpass
     restart: unless-stopped
-    # No published port: Nginx Proxy Manager reaches it on proxy-network
-    # at  http://hallpass:5000
-    networks:
-      - proxy-network
+    ports:
+      - "${HALLPASS_PORT:-5000}:5000"   # or remove and reach it through your reverse proxy
     env_file:
-      - path: .env                  # optional overrides (copy .env.example to .env)
+      - path: .env
         required: false
-    volumes:
-      # Shared district settings: SQL logins and the Google client come from here.
-      - /path/to/settings.json:/config/settings.json:ro
-      # Service account for the Google Directory (org-unit check at sign-in), as in teacherportal.
-      - /path/to/service-account.json:/config/service-account.json:ro
+    # Optional files, added in docker-compose.override.yml (README):
+    #   volumes:
+    #     - /path/to/service-account.json:/config/service-account.json:ro   # org-unit check (STAFF_OUS)
+    #     - /path/to/settings.json:/config/settings.json:ro                 # shared settings file
     environment:
-      # --- Hall Pass database: "Hallpass" on sqlserver (server + login from settings.json) ---
-      MSSQL_DATABASE: "Hallpass"
+      # --- Hall Pass database (SQL Server): server, login in .env ---
+      MSSQL_SERVER: ${MSSQL_SERVER:-}                  # host,port e.g. sql.yourdistrict.org,1433
+      MSSQL_DATABASE: ${MSSQL_DATABASE:-Hallpass}
       MSSQL_ENCRYPT: "yes"
       MSSQL_TRUST_SERVER_CERTIFICATE: "yes"   # "no" if the SQL Server has a trusted certificate
-      # --- Aeries SIS, read-only (server, database and login from settings.json) ---
-      AERIES_DATABASE: "LocalAeries"            # local copy of Aeries on sqlserver (not hosted Aeries)
-      AERIES_SCHOOLS: "1,2,3,4,6"
-      AERIES_SYNC_TIME: "05:00"                # daily sync (24-hour); "" = only by hand
+      # --- Aeries: local SQL copy of the Aeries tables, read-only (sql/mssql/1_aeries_local_copy.sql) ---
+      AERIES_SERVER: ${AERIES_SERVER:-}
+      AERIES_DATABASE: ${AERIES_DATABASE:-LocalAeries}
+      AERIES_SCHOOLS: ${AERIES_SCHOOLS:-}              # school codes, e.g. 1,2,3
+      AERIES_SYNC_TIME: ${AERIES_SYNC_TIME-05:00}      # daily sync (24-hour); empty = only by hand
       # AERIES_MST_FILTER: "AND m.SM IN ('Y','S')"   # optional: limit sections to this term
-      # Other districts without a SQL copy of Aeries can use the Aeries API instead (README):
+      # Without a SQL copy of Aeries, use the Aeries API instead (README):
       # AERIES_SOURCE: "api"
-      # AERIES_API_URL: "https://district.aeries.net/admin"
+      # AERIES_API_URL: "https://yourdistrict.aeries.net/admin"
       # AERIES_API_CERT: "${AERIES_API_CERT}"   # from .env
-      # --- Behind Nginx Proxy Manager ---
-      TRUST_PROXY: "1"
-      PUBLIC_URL: "https://hallpass.example.org"
-      # --- Staff sign-in (Google client from settings.json) ---
-      ADMIN_EMAILS: "admin@example.org"   # first admin; used only while there are none
-      STAFF_DOMAIN: "yourdistrict.org"   # only accounts from this Google domain may sign in
-      # --- Event log: Graylog at logserveraddress (settings.json), syslog UDP 514 (README) ---
+      # --- Staff sign-in with Google (client ID and secret in .env) ---
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}                  # first admin(s); used only while there are none
+      STAFF_DOMAIN: ${STAFF_DOMAIN:-}                  # only accounts from this Google domain may sign in
+      GOOGLE_SERVICE_ACCOUNT_FILE: ${GOOGLE_SERVICE_ACCOUNT_FILE:-/config/service-account.json}
+      # --- Reverse proxy ---
+      TRUST_PROXY: ${TRUST_PROXY:-}                    # 1 behind Nginx Proxy Manager, Caddy, ...
+      PUBLIC_URL: ${PUBLIC_URL:-}                      # e.g. https://hallpass.yourdistrict.org
+      # --- Event log (optional, README) ---
+      # LOG_SERVER: "graylog.yourdistrict.org"
       # LOG_PROTOCOL: "syslog-udp"              # or syslog-tcp, gelf-udp, gelf-tcp
       # LOG_STUDENT_NAMES: "0"                  # student IDs only
       # --- App ---
-      TZ: America/Los_Angeles
-      ORG_NAME: "Hall Pass"
-
-networks:
-  proxy-network:
-    external: true
+      TZ: ${TZ:-America/Los_Angeles}
+      ORG_NAME: ${ORG_NAME:-Hall Pass}

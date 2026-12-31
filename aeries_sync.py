@@ -1,6 +1,6 @@
 """
 Pull students, teachers, sections (with room and period) and rosters from the
-local copy of the Aeries tables (LocalAeries on sqlserver) into Hall Pass. It never
+local SQL copy of the Aeries tables into Hall Pass. It never
 connects to hosted production Aeries (*.aeries.net).
 
 Read-only on the Aeries side: it only runs SELECTs. Needs a SQL login with
@@ -25,7 +25,7 @@ import time
 import pyodbc
 
 AERIES_SERVER = os.environ.get("AERIES_SERVER", "")
-AERIES_DATABASE = os.environ.get("AERIES_DATABASE", "LocalAeries")
+AERIES_DATABASE = os.environ.get("AERIES_DATABASE", "")   # the local copy, e.g. "LocalAeries"
 AERIES_USER = os.environ.get("AERIES_USER", "")
 AERIES_PASSWORD = os.environ.get("AERIES_PASSWORD", "")
 # Where the Aeries data comes from: "sql" (the Aeries tables, default) or "api" (the Aeries REST
@@ -154,10 +154,10 @@ def _q(v):
 
 
 def _aeries_conn():
-    # Never the hosted production Aeries database: only the local copy on sqlserver.
+    # Never the hosted production Aeries database: only a local copy of its tables.
     if "aeries.net" in AERIES_SERVER.lower() and os.environ.get("AERIES_ALLOW_HOSTED") != "1":
         raise RuntimeError(f"AERIES_SERVER is hosted Aeries ({AERIES_SERVER.split(',')[0]}); "
-                           "Hall Pass reads the local copy (LocalAeries on sqlserver) instead.")
+                           "Hall Pass reads a local copy of the Aeries tables instead (or set AERIES_SOURCE=api).")
     parts = [f"DRIVER={_q(os.environ.get('MSSQL_DRIVER', 'ODBC Driver 18 for SQL Server'))}",
              f"SERVER={AERIES_SERVER}", f"DATABASE={_q(AERIES_DATABASE)}",
              f"Encrypt={os.environ.get('MSSQL_ENCRYPT', 'yes')}",

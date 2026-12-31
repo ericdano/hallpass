@@ -3,3 +3,6 @@ data/
 __pycache__/
 .env
 .vscode/
+
+# Site-specific compose settings (kept on the server, not in git)
+docker-compose.override.yml

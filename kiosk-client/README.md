@@ -13,8 +13,8 @@ That covers Raspberry Pi 4/5, Rock Pi and Orange Pi boards running those systems
 2. On the device (over SSH or with a keyboard), run the command shown under **Setup → Kiosk devices**:
 
    ```bash
-   curl -fsSL https://hallpass.example.org/kiosk-client/install.sh \
-     | sudo bash -s -- https://hallpass.example.org
+   curl -fsSL https://hallpass.yourdistrict.org/kiosk-client/install.sh \
+     | sudo bash -s -- https://hallpass.yourdistrict.org
    ```
 
    (If `curl` is missing: `sudo apt install -y curl`.)

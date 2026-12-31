@@ -2,7 +2,7 @@
 Hall Pass events to a log server (Graylog, rsyslog, Splunk, ...). Optional: with no LOG_SERVER,
 events only go to the container log (docker logs).
 
-    LOG_SERVER     host or host:port of the log server ("" = off). or logserveraddress in the settings file.
+    LOG_SERVER     host or host:port of the log server ("" = off), or logserveraddress in the settings file.
     LOG_PROTOCOL   syslog-udp (default), syslog-tcp, gelf-udp or gelf-tcp (Graylog's GELF input)
     LOG_PORT       default 514 for syslog, 12201 for GELF
     LOG_STUDENT_NAMES  1 (default) = include student names; 0 = student IDs only

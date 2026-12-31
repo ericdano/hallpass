@@ -18,21 +18,23 @@ counseling, or a corrected room, is added in the admin area.
 
 ## Where the data lives
 
-Hall Pass has **its own SQL Server database**, `Hallpass` on sqlserver, with every table in the `hallpass` schema.
-It reads the local copy of the Aeries tables (`LocalAeries` on sqlserver) and never writes to it.
-(Other districts can use PostgreSQL and the Aeries API instead: see [Setting it up for another district](#setting-it-up-for-another-district).)
+Hall Pass has **its own database** (SQL Server, or PostgreSQL), with every table in the `hallpass` schema.
+It reads Aeries from a **local SQL copy of the Aeries tables**, or from the **Aeries API**, and never writes to Aeries.
+See [Setting it up](#setting-it-up) for both setups.
 
-**Logins and the Google client come from the shared `/path/to/settings.json`**, mounted read-only into
-the container like the district's other apps. Nothing secret lives in this folder. Keys used:
+Logins and the Google client come from environment variables (`.env`, see `.env.example`). Several apps on one
+server can instead share **one JSON settings file**, mounted read-only at `/config/settings.json` (`SETTINGS_FILE`).
+Hall Pass reads these keys from it; an environment variable that is set always wins:
 
-| Setting | settings.json key |
+| Setting | Settings file key |
 |---|---|
 | Hall Pass database server / login | `LocalAERIES_DBServer`, `LocalAERIES_Username`, `LocalAERIES_Password` |
-| Aeries data | the same server and login, database `LocalAeries` (the local copy of the Aeries tables) |
-| Google sign-in | `GoogleClientID`, `GoogleClientSecret` (the client teacherportal and AECheckin use) |
+| Aeries copy server / login | the same keys (set `AERIES_DATABASE` to the copy's database) |
+| Google sign-in | `GoogleClientID`, `GoogleClientSecret` |
+| Org-unit check | `AllowedOUs`, `ServiceAccountFile`, `AdminEmail` |
+| Log server | `logserveraddress` |
 
-Hall Pass never connects to hosted production Aeries (`*.aeries.net`); the sync refuses to. Any of these can be overridden with
-an environment variable in `.env` (see `.env.example`).
+Hall Pass never connects to hosted production Aeries (`*.aeries.net`) over SQL; the sync refuses to.
 
 Reports: **Passes** (admin) filters by dates, school, room and destination and downloads the result as **CSV**
 or **PDF**. The PDF has a summary (totals, minutes out, passes over the time limit, by destination, top rooms,
@@ -53,33 +55,54 @@ The kiosk for a room uses **that room's school's** bell schedule and calendar.
 
 ### Database login
 
-The app uses the existing `hallpass_app` login on the `Hallpass` database and creates (and later upgrades) its tables
-on start. That login needs to be able to create tables in `Hallpass` (e.g. `db_owner` on that database). For a tighter
-setup, a DBA runs `schema.sql` once, gives the login only `SELECT, INSERT, UPDATE, DELETE ON SCHEMA::hallpass`, and sets
-`AUTO_CREATE_SCHEMA=0`; after an upgrade, re-run `schema.sql`.
+The app creates (and later upgrades) its tables on start, so its login needs to be able to create tables in its
+database (`sql/mssql/2_hallpass_database.sql` gives it `db_ddladmin`). For a tighter setup, a DBA runs `schema.sql`
+once, gives the login only `SELECT, INSERT, UPDATE, DELETE ON SCHEMA::hallpass`, and sets `AUTO_CREATE_SCHEMA=0`;
+after an upgrade, re-run `schema.sql`.
 
 ## Run it (Docker)
 
 ```bash
-# docker-compose.yml: AERIES_SCHOOLS (1,2,3,4,6), ADMIN_EMAILS, PUBLIC_URL
+cp .env.example .env                                   # fill in: database, Aeries, Google, AERIES_SCHOOLS, ADMIN_EMAILS
 docker compose run --rm hallpass python app.py check-db      # tests the connection, creates/upgrades tables
 docker compose run --rm hallpass python app.py sync-aeries   # first Aeries import (prints what it did)
-docker compose up -d --build
+docker compose up -d
 ```
 
-The container (`hallpass`) joins `proxy-network` like the other apps on this server. In Nginx Proxy Manager, add a proxy host
-`hallpass.<domain>` → `http` / `hallpass` / `5000`, request an SSL certificate, and turn on **Force SSL**.
-Don't put an access list or auth proxy in front of it: kiosks reach `/device` without signing in.
+`docker-compose.yml` runs the released image (`ghcr.io/ericdano/hallpass`, see [Releases](#releases)). Put your own
+site-specific settings in `docker-compose.override.yml`, which Docker Compose merges in automatically and git ignores.
+For example, to join a reverse proxy's network, mount a shared settings file, or build from this folder instead:
+
+```yaml
+services:
+  hallpass:
+    build: .                     # build from source instead of pulling the release
+    image: hallpass-local
+    ports: !reset []             # no published port: the proxy reaches http://hallpass:5000
+    networks: [proxy-network]
+    volumes:
+      - /path/to/settings.json:/config/settings.json:ro
+      - /path/to/service-account.json:/config/service-account.json:ro
+networks:
+  proxy-network:
+    external: true
+```
+
+Behind Nginx Proxy Manager: add a proxy host `hallpass.<domain>` → `http` / `hallpass` / `5000`, request an SSL
+certificate, turn on **Force SSL**, and set `TRUST_PROXY=1` and `PUBLIC_URL`. Don't put an access list or auth proxy
+in front of it: kiosks reach `/device` without signing in.
 
 ### Staff sign-in (Google)
 
-1. In **Google Cloud Console → APIs & Services → Credentials** (project ), open the OAuth client
-   that teacherportal and AECheckin use and add the redirect URI `https://hallpass.example.org/auth/callback`.
-2. The client ID and secret are read from settings.json. The first admin is `ADMIN_EMAILS` in `docker-compose.yml`.
-3. `STAFF_DOMAIN` (`yourdistrict.org`) blocks accounts from other domains.
-4. Like teacherportal, each sign-in is checked against the Google directory: the account must sit in one of the
-   org units in `AllowedOUs` (`/Staff`, `/Admin`, or anything below them) and must not be suspended or archived.
-   The lookup uses the teacherportal service account (`ServiceAccountFile`, mounted read-only) acting as `AdminEmail`.
+1. In **Google Cloud Console → APIs & Services → Credentials**, create (or reuse) an OAuth client of type
+   *Web application* and add the redirect URI `https://<your host>/auth/callback`.
+2. Put its client ID and secret in `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (or the settings file).
+   The first admin is `ADMIN_EMAILS`.
+3. `STAFF_DOMAIN` (e.g. `yourdistrict.org`) blocks accounts from other domains.
+4. Optional, and recommended: each sign-in is checked against the Google directory. The account must sit in one of the
+   org units in `STAFF_OUS` (e.g. `/Staff`, or anything below it) and must not be suspended or archived.
+   The lookup uses a service account with domain-wide delegation (scope `admin.directory.user.readonly`, mounted
+   read-only at `/config/service-account.json`) acting as the Workspace admin in `GOOGLE_ADMIN_SUBJECT`.
    Students' accounts are refused even if one ends up on the staff list. If Google can't be reached,
    admins can still sign in and everyone else gets "try again in a minute". Every refusal is written to **Setup → Log**.
 
@@ -142,7 +165,7 @@ if nothing is read in 10 seconds the kiosk goes back to the main screen and the 
 - The barcode is decoded on the device (Chrome's built-in detector on ChromeOS/Android, otherwise the bundled
   ZXing library in `static/vendor/`, Apache-2.0). No picture is sent or saved; only the ID number, as if typed.
 - **Managed Chromebooks / Chrome tablets:** Admin console → Devices → Chrome → Settings → *Video input allowed URLs*:
-  add `https://hallpass.example.org` so the kiosk never shows a permission prompt.
+  add your Hall Pass address (e.g. `https://hallpass.yourdistrict.org`) so the kiosk never shows a permission prompt.
 - **Android (Fully Kiosk):** turn on *Web Content Settings → Enable Webcam Access* and allow Android's camera permission.
 - A USB barcode scanner still works too and is faster; the camera saves buying scanners.
 
@@ -158,7 +181,7 @@ students. Set it back to *off* when you're done.
 
 ## How the Aeries sync works
 
-`aeries_sync.py` reads the local copy of Aeries (`LocalAeries` on sqlserver, read-only) daily at `AERIES_SYNC_TIME` (default 05:00), with **Sync now** on the admin page, or `python app.py sync-aeries`.
+`aeries_sync.py` reads the local SQL copy of Aeries (read-only), or the Aeries API, daily at `AERIES_SYNC_TIME` (default 05:00), with **Sync now** on the admin page, or `python app.py sync-aeries`.
 
 | Aeries | Hall Pass |
 |---|---|
@@ -178,7 +201,7 @@ If Aeries returns no students or sections, nothing changes.
 Only this semester's sections are used: `MST.SM` `Y` and `F` from July to December, `Y` and `S` from January to June
 (`AERIES_MST_FILTER`). Several sections in the same room and period (combined classes) show one combined roster.
 
-## Setting it up for another district
+## Setting it up
 
 Hall Pass needs two things: **its own database**, where it keeps rooms, passes, rosters and settings, and
 **a way to read Aeries**. Pick one of each. They're independent, but these are the two usual setups:
@@ -190,7 +213,6 @@ Hall Pass needs two things: **its own database**, where it keeps rooms, passes, 
 | Files | `sql/mssql/1_aeries_local_copy.sql`, `sql/mssql/2_hallpass_database.sql`, `docker-compose.yml` | `docker-compose.postgres.yml`, `.env.postgres.example`, `schema_postgres.sql` |
 
 Either way the Aeries sync runs every night at `AERIES_SYNC_TIME`, and the rest of Hall Pass works the same.
-
 
 ### A. SQL Server and a local copy of Aeries
 
@@ -236,7 +258,7 @@ For a district without a SQL copy of Aeries. [`docker-compose.postgres.yml`](doc
    (redirect URI `https://<your host>/auth/callback`). Keep `.env` private; it's in `.gitignore`.
 3. **Start it.**
    ```bash
-   docker compose -f docker-compose.postgres.yml up -d --build
+   docker compose -f docker-compose.postgres.yml up -d
    docker compose -f docker-compose.postgres.yml exec hallpass python app.py sync-aeries   # first import
    ```
    On first start PostgreSQL creates the tables from [`schema_postgres.sql`](schema_postgres.sql), and the app checks
@@ -275,8 +297,8 @@ Reports work the same; for your own queries use `SELECT … FROM hallpass.v_pass
 ## Logging to a log server (Graylog, syslog)
 
 Hall Pass can send every event to a log server. This is optional: with no `LOG_SERVER`, events only go to the
-container log (`docker logs hallpass`). Here `LOG_SERVER` comes from `logserveraddress` in settings.json, like
-teacherportal: syslog over UDP port 514 into Graylog. Sending runs on a background thread. If the log server is down,
+container log (`docker logs hallpass`). The default is syslog over UDP port 514 (Graylog's syslog input,
+rsyslog, …); `LOG_SERVER` can also come from `logserveraddress` in the settings file. Sending runs on a background thread. If the log server is down,
 kiosks and pages don't slow down: Hall Pass prints one warning a minute and tries again.
 
 | Event | When |
@@ -314,13 +336,36 @@ the fields arrive already split, as `_event`, `_student_id`, …
 | `LOG_STUDENT_NAMES` | `0` sends student IDs only, no names or grades |
 | `LOG_STDOUT` | `0` stops printing events to the container log |
 
+## Releases
+
+Release images are published to GitHub Container Registry for `linux/amd64` and `linux/arm64`:
+
+| Image tag | What it is |
+|---|---|
+| `ghcr.io/ericdano/hallpass:1.2.3` | exactly that release |
+| `ghcr.io/ericdano/hallpass:1.2` / `:1` | the newest 1.2.x / 1.x (fixes and features, nothing that needs action) |
+| `ghcr.io/ericdano/hallpass:latest` | the newest release |
+
+**Using a release.** Set `HALLPASS_VERSION` in `.env` (e.g. `1.2` for fixes but no surprises), then
+`docker compose pull && docker compose up -d`. Hall Pass updates its database tables on start. Read
+[CHANGELOG.md](CHANGELOG.md) before a new MAJOR version. To go back, set the previous version and run the same
+commands. Staff pages show the running version at the bottom, and the container log prints it at start.
+
+**Making a release** (maintainers):
+
+1. Add a `## [1.2.0] - <date>` section to `CHANGELOG.md` and commit it to `main`, then push.
+2. Run `scripts/release.sh 1.2.0`. It tags `v1.2.0`, pushes the tag, and, with `GITEA_TOKEN` set, creates the
+   Gitea release page with those notes.
+3. The Gitea push mirror copies the tag to GitHub, where `.github/workflows/release.yml` builds the image and
+   creates the GitHub release. Every push to `main` also runs a build check (`.github/workflows/build.yml`).
+
 ## Settings (environment variables)
 
 | Variable | What it does |
 |---|---|
-| `SETTINGS_FILE` | path of settings.json in the container (default `/config/settings.json`) |
-| `MSSQL_SERVER` / `MSSQL_DATABASE` | Hall Pass's database (`Hallpass`; server from settings.json) |
-| `MSSQL_USER` / `MSSQL_PASSWORD` | its SQL login (from settings.json) |
+| `SETTINGS_FILE` | optional shared JSON settings file in the container (default `/config/settings.json`) |
+| `MSSQL_SERVER` / `MSSQL_DATABASE` | Hall Pass's SQL Server (`host,port`) and database (default `Hallpass`) |
+| `MSSQL_USER` / `MSSQL_PASSWORD` | its SQL login |
 | `MSSQL_ENCRYPT` / `MSSQL_TRUST_SERVER_CERTIFICATE` | connection encryption (defaults `yes` / `yes`) |
 | `AUTO_CREATE_SCHEMA` | `0` stops the app from creating its tables |
 | `DB_ENGINE` | Hall Pass's database: `mssql` (default) or `postgres` |
@@ -328,16 +373,16 @@ the fields arrive already split, as `_event`, `_student_id`, …
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_SSLMODE` | its login (default user `hallpass`) and SSL mode (default `prefer`) |
 | `AERIES_SOURCE` | where Aeries data comes from: `sql` (default, the tables) or `api` |
 | `AERIES_API_URL` / `AERIES_API_CERT` | Aeries address and read-only API certificate (for `api`) |
-| `AERIES_SERVER` / `AERIES_DATABASE` | where the Aeries tables are read: sqlserver (`LocalAERIES_DBServer`) / `LocalAeries` |
-| `AERIES_USER` / `AERIES_PASSWORD` | login for that database (`LocalAERIES_Username` / `LocalAERIES_Password`) |
+| `AERIES_SERVER` / `AERIES_DATABASE` | where the local copy of the Aeries tables is read (`host,port` / database) |
+| `AERIES_USER` / `AERIES_PASSWORD` | read-only login for that database |
 | `AERIES_SCHOOLS` | school code(s) to import, comma-separated |
 | `AERIES_SYNC_TIME` | daily sync time, 24-hour `HH:MM`; empty = only by hand |
 | `AERIES_MST_FILTER` | `auto` (default: this semester), `none`, or your own SQL on `MST m`, e.g. `AND m.SM IN ('Y','S')` |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth client (from settings.json) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth client |
 | `STAFF_DOMAIN` | only Google accounts from this domain can sign in |
-| `STAFF_OUS` | Google org units allowed to sign in, comma-separated (from `AllowedOUs`); empty = no directory check |
-| `GOOGLE_SERVICE_ACCOUNT_FILE` | service account with domain-wide delegation (from `ServiceAccountFile`; `/config/service-account.json` in Docker) |
-| `GOOGLE_ADMIN_SUBJECT` | Workspace admin the service account acts as (from `AdminEmail`) |
+| `STAFF_OUS` | Google org units allowed to sign in, comma-separated; empty = no directory check |
+| `GOOGLE_SERVICE_ACCOUNT_FILE` | service account with domain-wide delegation (default `/config/service-account.json`) |
+| `GOOGLE_ADMIN_SUBJECT` | Workspace admin the service account acts as |
 | `ADMIN_EMAILS` | first admin(s); used only while there are no admins |
 | `TZ` | time zone, e.g. `America/Los_Angeles` |
 | `ORG_NAME` | name shown in the header |

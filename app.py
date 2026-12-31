@@ -38,23 +38,25 @@ from flask import (Flask, Response, abort, flash, g, got_request_exception, has_
 from authlib.integrations.flask_client import OAuth, OAuthError
 
 # --------------------------------------------------------------------------
-# Config: environment variables, with defaults from the shared settings.json
+# Config: environment variables, with defaults from an optional shared settings file (JSON)
 # --------------------------------------------------------------------------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Environment variable <- settings.json key (an env var that is set always wins).
+# Several apps can share one JSON settings file (SETTINGS_FILE, mounted read-only) instead of
+# repeating logins in each app's environment. Environment variable <- settings file key; an
+# environment variable that is set always wins. Without the file, use environment variables.
 SETTINGS_KEYS = {
     "MSSQL_SERVER": "LocalAERIES_DBServer",       # Hall Pass's own database lives here
     "MSSQL_USER": "LocalAERIES_Username",
     "MSSQL_PASSWORD": "LocalAERIES_Password",
-    # Aeries data comes from the local copy on the same server (LocalAeries), never from
-    # hosted production Aeries. Read-only.
+    # Aeries data comes from the local SQL copy on the same server, never from hosted
+    # production Aeries. Read-only.
     "AERIES_SERVER": "LocalAERIES_DBServer",
     "AERIES_USER": "LocalAERIES_Username",
     "AERIES_PASSWORD": "LocalAERIES_Password",
     "GOOGLE_CLIENT_ID": "GoogleClientID",
     "GOOGLE_CLIENT_SECRET": "GoogleClientSecret",
-    # Sign-in restriction, as in teacherportal: the account's Google org unit must be allowed.
+    # Sign-in restriction: the account's Google org unit must be allowed.
     "STAFF_OUS": "AllowedOUs",                       # e.g. ['/Staff', '/Admin']
     "GOOGLE_SERVICE_ACCOUNT_FILE": "ServiceAccountFile",
     "GOOGLE_ADMIN_SUBJECT": "AdminEmail",            # the service account acts as this admin
@@ -63,9 +65,9 @@ SETTINGS_KEYS = {
 
 
 def _load_settings_file():
-    """Fill unset settings from settings.json (mounted read-only at SETTINGS_FILE)."""
+    """Fill unset settings from the shared settings file (SETTINGS_FILE), if there is one."""
     import json
-    path = os.environ.get("SETTINGS_FILE", "/config/settings.json")
+    path = os.environ.get("SETTINGS_FILE") or "/config/settings.json"
     if not os.path.isfile(path):
         return
     with open(path) as f:
@@ -80,7 +82,7 @@ def _load_settings_file():
         if env in ("MSSQL_SERVER", "AERIES_SERVER"):
             val = val.replace(":", ",")           # host:port -> ODBC's host,port
         elif env == "GOOGLE_SERVICE_ACCOUNT_FILE" and not os.path.isfile(val):
-            # The path in settings.json is where other apps mount it; here it sits next to it.
+            # The path in the settings file is where other apps mount it; here it sits next to it.
             val = os.path.join(os.path.dirname(path), os.path.basename(val))
         os.environ[env] = val
 
@@ -88,7 +90,7 @@ def _load_settings_file():
 _load_settings_file()
 eventlog.setup()   # optional log server (LOG_SERVER); see eventlog.py
 
-MSSQL_SERVER = os.environ.get("MSSQL_SERVER", "sqlserver.example.org,1433")
+MSSQL_SERVER = os.environ.get("MSSQL_SERVER", "")             # host,port (ODBC style)
 MSSQL_DATABASE = os.environ.get("MSSQL_DATABASE", "HallPass")
 MSSQL_USER = os.environ.get("MSSQL_USER", "")
 MSSQL_PASSWORD = os.environ.get("MSSQL_PASSWORD", "")
@@ -116,6 +118,7 @@ ID_LOCK_SECONDS = 60
 
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 ORG_NAME = os.environ.get("ORG_NAME", "Hall Pass")
+APP_VERSION = os.environ.get("HALLPASS_VERSION", "dev")   # set by the release image
 
 # Staff sign-in with Google. Redirect URI to register in Google Cloud Console:
 #   https://<your hostname>/auth/callback
@@ -489,7 +492,7 @@ def fmt_mins(seconds):
 
 @app.context_processor
 def _ctx():
-    return {"org_name": ORG_NAME, "csrf_token": csrf_token, "now_ts": now(),
+    return {"org_name": ORG_NAME, "csrf_token": csrf_token, "now_ts": now(), "app_version": APP_VERSION,
             "is_admin": session.get("staff_role") == "admin",
             "is_viewer": session.get("staff_role") == "viewer",
             "school_name": school_name, "room_label": room_label, "day_names": DAY_NAMES,
@@ -2417,6 +2420,6 @@ if __name__ == "__main__":
         app.run(host=host, port=port, debug=True)
     else:
         from waitress import serve
-        print(f"Serving on http://{host}:{port}", flush=True)
+        print(f"Hall Pass {APP_VERSION}: serving on http://{host}:{port}", flush=True)
         serve(app, host=host, port=port, threads=8,
               clear_untrusted_proxy_headers=not os.environ.get("TRUST_PROXY"))
