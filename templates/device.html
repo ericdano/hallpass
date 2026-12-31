@@ -83,6 +83,7 @@
 <script>
 const $ = id => document.getElementById(id);
 let state = null, lastRoster = '', lastOut = '', lastDests = '';
+let pageBuild = null;   // the app version this page was loaded with
 // The current flow: {mode: 'start'|'return'|'lookup', sid, name, passId, destId, stuId}
 let flow = null, idleTimer = null, scanBuf = '', scanAt = 0;
 
@@ -101,6 +102,9 @@ async function poll() {
     const s = await api('/device/state');
     $('offline').style.display = 'none';
     if (state && state.paired !== s.paired) { location.reload(); return; }
+    // Hall Pass was updated: reload to get the new page (not in the middle of a student's pass).
+    if (s.build && !pageBuild) pageBuild = s.build;
+    if (pageBuild && s.build && s.build !== pageBuild && !flow) { location.reload(); return; }
     state = s;
     render();
   } catch (e) {

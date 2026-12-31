@@ -126,6 +126,20 @@ SETTING_DEFAULTS = {
     "camera_scan": "0",           # 1 = kiosks offer "scan my ID with the camera"
 }
 
+def _build_id():
+    """Changes whenever the kiosk page, its styles or the app change, so kiosks reload after an update."""
+    h = hashlib.sha256()
+    for rel in ("app.py", "templates/device.html", "static/style.css"):
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), rel), "rb") as f:
+                h.update(f.read())
+        except OSError:
+            pass
+    return h.hexdigest()[:12]
+
+
+BUILD_ID = _build_id()
+
 app = Flask(__name__)
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   PERMANENT_SESSION_LIFETIME=timedelta(hours=12))
@@ -969,7 +983,7 @@ def device_state():
     teacher = room_teacher(room["id"], [s["id"] for s in secs])
     out = open_passes("p.origin_room_id=?", room["id"])
     return jsonify(
-        paired=True, room=room["name"], teacher=teacher, camera=int_setting("camera_scan") == 1,
+        paired=True, build=BUILD_ID, room=room["name"], teacher=teacher, camera=int_setting("camera_scan") == 1,
         period=c["period"]["label"] if c["period"] else None,
         period_ends=hhmm(c["period"]["end_min"]) if c["period"] and c["period"]["end_min"] else None,
         demo=bool(room["demo_period"]),
